@@ -18,7 +18,7 @@ cargo add vpndetection-axum vpndetection
 
 Requires Rust 1.85 or newer, and axum 0.8.
 
-No API key needed to start. Without one, a lookup is on Unlimited, the free plan, which answers VPN, Tor and relay detection with no daily or monthly cap. A paid plan's key adds the hosting, CDN and proxy flags, the provider behind each flag, `is_bot` and `bot` (whether a bot uses the address, and whose) and the network's type: create one in the [console](https://app.vpndetection.io). A free account tries every field.
+No API key needed to try: the free plan answers each address's first lookups of the day without one, with VPN, Tor and relay detection. A free API key answers your organization's first lookups each day with every field, and the basics with no cap. The Data plan answers every field on every lookup, the hosting, CDN and proxy flags, the provider behind each flag, `is_bot` and `bot` (whether a bot uses the address, and whose) and the network's type among them: create a key in the [console](https://app.vpndetection.io).
 
 ```rust
 use axum::{Router, routing::get};
@@ -197,7 +197,7 @@ Beyond a few million distinct visitors a day, stop calling the API per request: 
 
 ## Absent is not false
 
-Unlimited, with a key or without one, leaves out `is_hosting`, `is_cdn`, the four proxy flags, `is_bot`, the carrier, satellite and service flags, `bot`, `company`, `abuse` and the network's type in `asn`, and of the detail behind each flag it answers only Tor's and relay's. A field your plan does not include is `None`, which means "not in your plan" rather than "checked, and no". The exception is `asn.type`, which stays a `String` and reads empty there until the next major of `vpndetection`.
+The free plan's basics leave out `is_hosting`, `is_cdn`, the four proxy flags, `is_bot`, the carrier, satellite and service flags, `bot`, `company`, `abuse` and the network's type in `asn`, and of the detail behind each flag they answer only Tor's and relay's. A lookup without a key gets them, and so does a free key past its organization's full answers for the day, whose answer carries `trial_expired` true and leaves out `is_vpn` too. A field your plan does not include is `None`, which means "not in your plan" rather than "checked, and no". The exceptions are `asn.type` and `is_vpn`, which stay a `String` and a `bool` and read empty and `false` there until the next major of `vpndetection`: a `false` `is_vpn` then means "not in this answer", never "not a VPN".
 
 ```rust
 # fn f(result: &vpndetection::Lookup) -> bool {
@@ -205,7 +205,7 @@ result.is_hosting.unwrap_or(false)   // when you only want the flag
 # }
 ```
 
-A `block_condition` naming a member your plan does not serve, `is_bot` or `asn.type` on Unlimited included, can never match and is reported by its path, so the middleware warns once instead of failing silently. Set `on_missing_field(OnMissingField::Fail)` to make it an error.
+A `block_condition` naming a member your plan does not serve, `is_bot` or `asn.type` on the free plan and `is_vpn` past a free key's full answers for the day included, can never match and is reported by its path, so the middleware warns once instead of failing silently. Set `on_missing_field(OnMissingField::Fail)` to make it an error.
 
 ## Other Libraries
 
