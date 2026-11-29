@@ -43,7 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn hello(Found(found): Found) -> &'static str {
-    match found.result.as_ref().map(|r| r.is_vpn) {
+    match found.result.as_ref().and_then(|r| r.is_vpn) {
         Some(true) => "Hello, VPN user",
         _ => "Hello",
     }
@@ -164,6 +164,8 @@ If the address resolves to a private one, the middleware says so once through `o
 
 The request is let through, and the reason is on `Lookup::error`. Our outage should not become yours, so a network failure, an exhausted quota or a rejected key all fail open.
 
+A capped lookup is a failed one. A key past its organization's allowance (a free key's full lookups for the UTC day, a paid key's quota with overage off or its overage cap) is answered with the basics only, which `vpndetection` raises as `quota_exceeded`: the request is let through with no answer attached and no condition evaluated, or refused with `fail_closed`, and `Lookup::error` names `quota_exceeded`. Each such failure is logged as an error through `on_error` (`eprintln!` by default), at most once a minute per middleware however many requests are capped, so a site that fails open still hears of it.
+
 ```rust
 # use vpndetection_axum::Found;
 async fn handler(Found(found): Found) -> &'static str {
@@ -197,7 +199,7 @@ Beyond a few million distinct visitors a day, stop calling the API per request: 
 
 ## Absent is not false
 
-The free plan's basics leave out `is_hosting`, `is_cdn`, the four proxy flags, `is_bot`, the carrier, satellite and service flags, `bot`, `company`, `abuse` and the network's type in `asn`, and of the detail behind each flag they answer only Tor's and relay's. A lookup without a key gets them, and so does a free key past its organization's full answers for the day, whose answer carries `trial_expired` true and leaves out `is_vpn` too. A field your plan does not include is `None`, which means "not in your plan" rather than "checked, and no". The exceptions are `asn.type` and `is_vpn`, which stay a `String` and a `bool` and read empty and `false` there until the next major of `vpndetection`: a `false` `is_vpn` then means "not in this answer", never "not a VPN".
+The free plan's basics leave out `is_hosting`, `is_cdn`, the four proxy flags, `is_bot`, the carrier, satellite and service flags, `bot`, `company`, `abuse` and the network's type in `asn`, and of the detail behind each flag they answer only Tor's and relay's. A lookup without a key gets them. A field your plan does not include is `None`, which means "not in your plan" rather than "checked, and no", `is_vpn` and `asn.type` included. A key past its organization's allowance gets the basics only, and that lookup fails with `quota_exceeded` instead of returning them.
 
 ```rust
 # fn f(result: &vpndetection::Lookup) -> bool {
@@ -205,7 +207,7 @@ result.is_hosting.unwrap_or(false)   // when you only want the flag
 # }
 ```
 
-A `block_condition` naming a member your plan does not serve, `is_bot` or `asn.type` on the free plan and `is_vpn` past a free key's full answers for the day included, can never match and is reported by its path, so the middleware warns once instead of failing silently. Set `on_missing_field(OnMissingField::Fail)` to make it an error.
+A `block_condition` naming a member your plan does not serve, `is_bot` or `asn.type` on the free plan, can never match and is reported by its path, so the middleware warns once instead of failing silently. Set `on_missing_field(OnMissingField::Fail)` to make it an error.
 
 ## Other Libraries
 

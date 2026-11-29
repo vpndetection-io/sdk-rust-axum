@@ -26,7 +26,7 @@ async fn getting_started() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn hello(Found(found): Found) -> &'static str {
-    match found.result.as_ref().map(|r| r.is_vpn) {
+    match found.result.as_ref().and_then(|r| r.is_vpn) {
         Some(true) => "Hello, VPN user",
         _ => "Hello",
     }

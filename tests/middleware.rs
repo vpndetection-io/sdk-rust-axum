@@ -105,7 +105,7 @@ fn app(guard: VPNDetection) -> Router {
                 axum::Json(json!({
                     "attached": found.is_some(),
                     "ip": found.as_ref().and_then(|f| f.ip.clone()),
-                    "is_vpn": found.as_ref().and_then(|f| f.result.as_ref()).map(|r| r.is_vpn),
+                    "is_vpn": found.as_ref().and_then(|f| f.result.as_ref()).and_then(|r| r.is_vpn),
                     "is_bogon": found.as_ref().and_then(|f| f.result.as_ref()).map(|r| r.is_bogon),
                     "error": found.as_ref().and_then(|f| f.error.as_ref()).map(|e| e.to_string()),
                 }))
@@ -290,12 +290,11 @@ async fn no_connect_info_warns_and_lets_the_visitor_through() {
     assert!(api.asked().is_empty());
 }
 
-// A free key past its organization's full answers for the day gets the basics,
-// with no `is_vpn`: the held `bool` reads false, and a condition on it is a plan
-// gap, warned once and never matched, so the request passes.
+// An answer that leaves out `is_vpn` reads it absent, and a condition on it is a
+// plan gap, warned once and never matched, so the request passes.
 #[tokio::test]
-async fn a_condition_on_is_vpn_past_the_days_full_answers_is_a_plan_gap() {
-    let api = Api::ok(json!({ "is_relay": false, "is_tor": false, "trial_expired": true })).await;
+async fn a_condition_on_an_is_vpn_the_answer_lacks_is_a_plan_gap() {
+    let api = Api::ok(json!({ "is_relay": false, "is_tor": false })).await;
     let warnings = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&warnings);
     let guard = guard(
@@ -308,7 +307,7 @@ async fn a_condition_on_is_vpn_past_the_days_full_answers_is_a_plan_gap() {
         let (status, body) = call(app(guard.clone()), "/x", Some(PUBLIC_IP), &[]).await;
 
         assert_eq!(status, StatusCode::OK, "a verdict the answer lacks never matches");
-        assert_eq!(body["is_vpn"], json!(false), "the public type reads it false");
+        assert_eq!(body["is_vpn"], Value::Null, "the public type reads it absent");
     }
 
     let warned = warnings.lock().unwrap();
@@ -340,7 +339,7 @@ async fn the_readme_build_serves_a_request() {
                 "/",
                 get(|Found(found): Found| async move {
                     let result = found.result.as_ref().expect("a result");
-                    format!("bogon={} vpn={}", result.is_bogon, result.is_vpn)
+                    format!("bogon={} vpn={:?}", result.is_bogon, result.is_vpn)
                 }),
             )
             .layer(guard);
@@ -361,7 +360,7 @@ async fn the_readme_build_serves_a_request() {
         socket.read_to_string(&mut answer).await.expect("read");
 
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
-        assert!(answer.ends_with("bogon=true vpn=false"), "{answer}");
+        assert!(answer.ends_with("bogon=true vpn=Some(false)"), "{answer}");
     }
 }
 
@@ -461,5 +460,48 @@ fn corpus_refuses_a_condition_that_constrains_nothing() {
             panic!("accepted a condition that constrains nothing ({why})");
         };
         assert!(error.to_string().contains("constrains nothing"), "{why}");
+    }
+}
+
+/// A capped lookup is a failed one: the visitor passes with nothing attached and
+/// no condition evaluated, `fail_closed` refuses it, and the error is logged once
+/// however many requests are capped, naming `quota_exceeded`.
+#[tokio::test]
+async fn a_capped_lookup_is_a_failed_lookup() {
+    let corpus: Value =
+        serde_json::from_str(include_str!("../testdata/testdata.json")).expect("the corpus");
+    let case = &corpus["middleware"]["capped"];
+    let condition = from_json(&case["condition"]).expect("a readable condition");
+    let names = case["expect"]["log"]["names"].as_str().expect("names").to_owned();
+
+    for (fail_closed, want) in [(false, StatusCode::OK), (true, StatusCode::FORBIDDEN)] {
+        let api = Api::ok(case["body"].clone()).await;
+        let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+        let warnings = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (error_sink, warn_sink) = (Arc::clone(&errors), Arc::clone(&warnings));
+        let guard = guard(
+            api.options()
+                .block_condition(condition.clone())
+                .fail_closed(fail_closed)
+                .on_error(Arc::new(move |m: &str| error_sink.lock().unwrap().push(m.to_owned())))
+                .on_warn(Arc::new(move |m: &str| warn_sink.lock().unwrap().push(m.to_owned()))),
+        );
+
+        for round in 0..3 {
+            let (status, body) = call(app(guard.clone()), "/x", Some(PUBLIC_IP), &[]).await;
+
+            assert_eq!(status, want, "fail_closed {fail_closed}, round {round}");
+            if !fail_closed {
+                assert_eq!(body["is_vpn"], Value::Null, "no answer is attached");
+                assert!(
+                    body["error"].as_str().expect("an error").contains("quota_exceeded"),
+                    "{body}"
+                );
+            }
+        }
+        let errors = errors.lock().unwrap();
+        assert_eq!(errors.len(), 1, "once a minute, not once a request: {errors:?}");
+        assert!(errors[0].contains(&names), "naming quota_exceeded: {}", errors[0]);
+        assert!(warnings.lock().unwrap().is_empty(), "no condition was evaluated");
     }
 }

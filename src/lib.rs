@@ -20,7 +20,7 @@
 //! let app: Router = Router::new().route("/", get(hello)).layer(guard);
 //!
 //! async fn hello(Found(found): Found) -> &'static str {
-//!     match found.result.as_ref().map(|r| r.is_vpn) {
+//!     match found.result.as_ref().and_then(|r| r.is_vpn) {
 //!         Some(true) => "Hello, VPN user",
 //!         _ => "Hello",
 //!     }
@@ -28,6 +28,12 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! A capped lookup, whose answer has the basics only because the organization's
+//! lookups with every field are used, is a failed one: `vpndetection` raises
+//! `quota_exceeded`, so the request passes with no answer attached and no
+//! condition evaluated (`fail_closed` refuses it), and the error is logged once
+//! a minute through [`vpndetection::middleware::Options::on_error`].
 //!
 //! By default nothing is blocked. Every request carries a
 //! [`vpndetection::middleware::Lookup`] and your own handlers decide what that
