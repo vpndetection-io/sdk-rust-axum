@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 4.0.13 - 2026-11-29
+
+### Features
+
+- Require vpndetection 6.8.0: an answer without is_vpn reads ([`4462aad`](https://github.com/vpndetection-io/sdk-rust-axum/commit/4462aaddd3e9fb7a82ee275d1742c12bcaddf787))
+
 ## 4.0.12 - 2026-11-28
 
 ### Fixes
