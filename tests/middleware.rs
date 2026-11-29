@@ -290,6 +290,33 @@ async fn no_connect_info_warns_and_lets_the_visitor_through() {
     assert!(api.asked().is_empty());
 }
 
+// A free key past its organization's full answers for the day gets the basics,
+// with no `is_vpn`: the held `bool` reads false, and a condition on it is a plan
+// gap, warned once and never matched, so the request passes.
+#[tokio::test]
+async fn a_condition_on_is_vpn_past_the_days_full_answers_is_a_plan_gap() {
+    let api = Api::ok(json!({ "is_relay": false, "is_tor": false, "trial_expired": true })).await;
+    let warnings = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&warnings);
+    let guard = guard(
+        api.options()
+            .block_condition(vec![Condition::from([("is_vpn", true)])])
+            .on_warn(Arc::new(move |m: &str| sink.lock().unwrap().push(m.to_owned()))),
+    );
+
+    for _ in 0..2 {
+        let (status, body) = call(app(guard.clone()), "/x", Some(PUBLIC_IP), &[]).await;
+
+        assert_eq!(status, StatusCode::OK, "a verdict the answer lacks never matches");
+        assert_eq!(body["is_vpn"], json!(false), "the public type reads it false");
+    }
+
+    let warned = warnings.lock().unwrap();
+    assert_eq!(warned.len(), 1, "warned once: {warned:?}");
+    assert!(warned[0].contains("is_vpn"), "named: {}", warned[0]);
+    assert_eq!(api.asked(), vec![PUBLIC_IP], "the second request came from the cache");
+}
+
 #[tokio::test]
 async fn found_rejects_where_the_layer_is_not_mounted() {
     let unguarded: Router =
