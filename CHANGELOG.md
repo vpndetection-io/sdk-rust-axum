@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 5.0.0 - 2026-11-29
+
+### Breaking changes
+
+- Require vpndetection 7.0.0: a capped lookup is a failed lookup, logged once a minute ([`7d85b39`](https://github.com/vpndetection-io/sdk-rust-axum/commit/7d85b3906ba91585dc71dcd07bfa312cbf4c4439))
+
 ## 4.0.13 - 2026-11-29
 
 ### Features
