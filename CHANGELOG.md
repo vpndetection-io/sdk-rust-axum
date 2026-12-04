@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 5.0.1 - 2026-12-04
+
+### Fixes
+
+- Read every X-Forwarded-For line as one list ([`d8737f6`](https://github.com/vpndetection-io/sdk-rust-axum/commit/d8737f6144b8f0dc833f9be8015408f1b6667127))
+
 ## 5.0.0 - 2026-11-29
 
 ### Breaking changes
