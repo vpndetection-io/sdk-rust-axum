@@ -18,7 +18,7 @@ cargo add vpndetection-axum vpndetection
 
 Requires Rust 1.85 or newer, and axum 0.8.
 
-No API key needed to try: the free plan answers each address's first lookups of the day without one, with VPN, Tor and relay detection. A free API key answers your organization's first lookups each day with every field, and the basics with no cap. The Data plan answers every field on every lookup, the hosting, CDN and proxy flags, the provider behind each flag, `is_bot` and `bot` (whether a bot uses the address, and whose) and the network's type among them: create a key in the [console](https://app.vpndetection.io).
+**Start with a free API key**, no card needed: create one in the [console](https://app.vpndetection.io) and pass it in. A free key answers the core answer on its organization's quota: `is_vpn`, Tor and relay detection, country-level `location` and `asn` without its `type`, and no paid field. Past the quota, each lookup fails as `quota_exceeded` until the quota resets ([below](#when-a-lookup-fails)). The Data plan answers every field, the hosting, CDN and proxy flags, the provider behind each flag, `is_bot` and `bot` (whether a bot uses the address, and whose) and the network's type among them.
 
 ```rust
 use axum::{Router, routing::get};
@@ -61,7 +61,10 @@ Set a `block_condition` and a matching request is answered with `403` and never 
 ```rust
 use vpndetection::middleware::{Condition, Options};
 
-Options::new().block_condition(vec![Condition::from([("is_vpn", true)])]);
+Options::new()
+    .api_key(std::env::var("VPNDETECTION_API_KEY")?)
+    .block_condition(vec![Condition::from([("is_vpn", true)])]);
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 A condition is written in the shape of a result, keyed by the same names the API uses, and only the members you name are considered. That lets it reach the evidence, not just the flags:
@@ -90,7 +93,7 @@ vec![
 Condition::from([("bot", Condition::from([("verified", true)]))]);
 ```
 
-Values are matched by equality, strings without regard to case. A `Vec` means any-of. `Bound::gte`, `gt`, `lte` and `lt` compare numbers and chain into a range (`Bound::gte(5.0).and_lt(100.0)`); every bound you give must hold. A member the answer holds as a list (`web`, `pubproxy.protocols`, `bittorrent.clients`, `bot.agents`, `bot.categories`) is never matched, so block on its flag alone (`is_bot`, on a paid plan or a free key's full answers). Members set to `false` or `Value::Null` are ignored, so a condition states the signals you act on; one that constrains nothing would match every request, and is refused when the middleware is built rather than silently blocking all your traffic.
+Values are matched by equality, strings without regard to case. A `Vec` means any-of. `Bound::gte`, `gt`, `lte` and `lt` compare numbers and chain into a range (`Bound::gte(5.0).and_lt(100.0)`); every bound you give must hold. A member the answer holds as a list (`web`, `pubproxy.protocols`, `bittorrent.clients`, `bot.agents`, `bot.categories`) is never matched, so block on its flag alone (`is_bot`, on a paid plan). Members set to `false` or `Value::Null` are ignored, so a condition states the signals you act on; one that constrains nothing would match every request, and is refused when the middleware is built rather than silently blocking all your traffic.
 
 A policy that lives in your app's config rather than in its source is read with `from_json`, which takes the same shape:
 
@@ -116,15 +119,15 @@ Options::new()
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-It is off by default, so the cache holds one answer per address rather than one per agent. Any other agent, or none, is not sent, since its verdict could only be `not_bot`. One address is looked up with at most four crawler agents an hour: past those its lookup sends none, and a request passes as a crawler only where the answer's `bot.verified` is true. A verdict comes with a paid plan or a free key's full answers: without a key, or past the day's full answers, no answer carries one, so nothing is let through and the middleware says so once, as `on_missing_field` says. `bot` is a paid plan's too, so an app with no key gets no bot pass. With it on, a condition can name the verdict too: `Condition::from([("user_agent", Condition::from([("verdict", "spoofed")]))])` refuses a request posing as a crawler.
+It is off by default, so the cache holds one answer per address rather than one per agent. Any other agent, or none, is not sent, since its verdict could only be `not_bot`. One address is looked up with at most four crawler agents an hour: past those its lookup sends none, and a request passes as a crawler only where the answer's `bot.verified` is true. A verdict comes with a paid plan: a free key's answer carries none, so nothing is let through and the middleware says so once, as `on_missing_field` says. `bot` is a paid plan's too, so a free key gets no bot pass. With it on, a condition can name the verdict too: `Condition::from([("user_agent", Condition::from([("verdict", "spoofed")]))])` refuses a request posing as a crawler.
 
 Replace the refusal with `on_blocked`:
 
 ```rust
 # use axum::response::IntoResponse;
 # use vpndetection::middleware::Options;
-# fn f() -> Result<(), vpndetection::Error> {
-vpndetection_axum::VPNDetection::new(Options::new())?
+# fn f() -> Result<(), Box<dyn std::error::Error>> {
+vpndetection_axum::VPNDetection::new(Options::new().api_key(std::env::var("VPNDETECTION_API_KEY")?))?
     .on_blocked(|_parts, _found| {
         (axum::http::StatusCode::FORBIDDEN, "VPN not allowed").into_response()
     });
@@ -164,7 +167,7 @@ If the address resolves to a private one, the middleware says so once through `o
 
 The request is let through, and the reason is on `Lookup::error`. Our outage should not become yours, so a network failure, an exhausted quota or a rejected key all fail open.
 
-A capped lookup is a failed one. A key past its organization's allowance (a free key's full lookups for the UTC day, a paid key's quota with overage off or its overage cap) is answered with the basics only, which `vpndetection` raises as `quota_exceeded`: the request is let through with no answer attached and no condition evaluated, or refused with `fail_closed`, and `Lookup::error` names `quota_exceeded`. Each such failure is logged as an error through `on_error` (`eprintln!` by default), at most once a minute per middleware however many requests are capped, so a site that fails open still hears of it.
+A lookup past the organization's quota is a failed one. The API answers it with a `429`, which `vpndetection` raises as `quota_exceeded`, and so it does an answer whose `cap_reached` is true (none is today): the request is let through with no answer attached and no condition evaluated, or refused with `fail_closed`, and `Lookup::error` names `quota_exceeded`. Each such failure is logged as an error through `on_error` (`eprintln!` by default), at most once a minute per middleware however many requests are past the quota, so a site that fails open still hears of it.
 
 ```rust
 # use vpndetection_axum::Found;
@@ -186,8 +189,8 @@ Layer the routes that matter rather than the whole router, or skip what you do n
 
 ```rust
 # use vpndetection::middleware::Options;
-# fn f() -> Result<(), vpndetection::Error> {
-vpndetection_axum::VPNDetection::new(Options::new())?
+# fn f() -> Result<(), Box<dyn std::error::Error>> {
+vpndetection_axum::VPNDetection::new(Options::new().api_key(std::env::var("VPNDETECTION_API_KEY")?))?
     .skip(|parts| parts.uri.path().starts_with("/healthz"));
 # Ok(())
 # }
@@ -199,7 +202,7 @@ Beyond a few million distinct visitors a day, stop calling the API per request: 
 
 ## Absent is not false
 
-The free plan's basics leave out `is_hosting`, `is_cdn`, the four proxy flags, `is_bot`, the carrier, satellite and service flags, `bot`, `company`, `abuse` and the network's type in `asn`, and of the detail behind each flag they answer only Tor's and relay's. A lookup without a key gets them. A field your plan does not include is `None`, which means "not in your plan" rather than "checked, and no", `is_vpn` and `asn.type` included. A key past its organization's allowance gets the basics only, and that lookup fails with `quota_exceeded` instead of returning them.
+A free key's answer leaves out `is_hosting`, `is_cdn`, the four proxy flags, `is_bot`, the carrier, satellite and service flags, `bot`, `user_agent`, `company`, `abuse` and the network's type in `asn`, and of the detail behind each flag it answers only Tor's and relay's. A field your plan does not include is `None`, which means "not in your plan" rather than "checked, and no", `is_vpn` and `asn.type` included.
 
 ```rust
 # fn f(result: &vpndetection::Lookup) -> bool {
@@ -207,7 +210,7 @@ result.is_hosting.unwrap_or(false)   // when you only want the flag
 # }
 ```
 
-A `block_condition` naming a member your plan does not serve, `is_bot` or `asn.type` on the free plan, can never match and is reported by its path, so the middleware warns once instead of failing silently. Set `on_missing_field(OnMissingField::Fail)` to make it an error.
+A `block_condition` naming a member your plan does not serve, `is_bot` or `asn.type` on a free key, can never match and is reported by its path, so the middleware warns once instead of failing silently. Set `on_missing_field(OnMissingField::Fail)` to make it an error.
 
 ## Other Libraries
 

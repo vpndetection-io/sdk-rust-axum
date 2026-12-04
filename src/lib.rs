@@ -29,9 +29,8 @@
 //! # }
 //! ```
 //!
-//! A capped lookup, whose answer has the basics only because the organization's
-//! lookups with every field are used, is a failed one: `vpndetection` raises
-//! `quota_exceeded`, so the request passes with no answer attached and no
+//! A lookup past the organization's quota is a failed one: `vpndetection`
+//! raises `quota_exceeded`, so the request passes with no answer attached and no
 //! condition evaluated (`fail_closed` refuses it), and the error is logged once
 //! a minute through [`vpndetection::middleware::Options::on_error`].
 //!

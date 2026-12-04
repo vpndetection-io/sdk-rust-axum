@@ -33,7 +33,9 @@ async fn hello(Found(found): Found) -> &'static str {
 }
 
 fn blocking() -> Result<(), Box<dyn std::error::Error>> {
-    Options::new().block_condition(vec![Condition::from([("is_vpn", true)])]);
+    Options::new()
+        .api_key(std::env::var("VPNDETECTION_API_KEY")?)
+        .block_condition(vec![Condition::from([("is_vpn", true)])]);
 
     // one provider
     Condition::new().with("is_vpn", true).with("vpn", Condition::from([("provider", "nordvpn")]));
@@ -63,13 +65,13 @@ fn blocking() -> Result<(), Box<dyn std::error::Error>> {
         .block_condition(vec![Condition::from([("is_hosting", true)])]);
     Condition::from([("user_agent", Condition::from([("verdict", "spoofed")]))]);
 
-    VPNDetection::new(Options::new())?.on_blocked(|_parts, _found| {
-        (axum::http::StatusCode::FORBIDDEN, "VPN not allowed").into_response()
-    });
+    VPNDetection::new(Options::new().api_key(std::env::var("VPNDETECTION_API_KEY")?))?.on_blocked(
+        |_parts, _found| (axum::http::StatusCode::FORBIDDEN, "VPN not allowed").into_response(),
+    );
     Ok(())
 }
 
-fn selectors() -> Result<(), vpndetection::Error> {
+fn selectors() -> Result<(), Box<dyn std::error::Error>> {
     Options::new().ip_selector(header("CF-Connecting-IP")); // or True-Client-IP
     Options::new().ip_selector(xff(0));
     Options::new().ip_selector(xff(1));
@@ -80,7 +82,8 @@ fn selectors() -> Result<(), vpndetection::Error> {
     Options::new().fail_closed(true);
     Options::new().on_missing_field(OnMissingField::Fail);
 
-    VPNDetection::new(Options::new())?.skip(|parts| parts.uri.path().starts_with("/healthz"));
+    VPNDetection::new(Options::new().api_key(std::env::var("VPNDETECTION_API_KEY")?))?
+        .skip(|parts| parts.uri.path().starts_with("/healthz"));
     Ok(())
 }
 
