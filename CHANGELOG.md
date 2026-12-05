@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 5.0.2 - 2026-12-05
+
+### Features
+
+- Require vpndetection 7.1.0: ISP proxies, and a spent quota logged once a minute ([`54c23b5`](https://github.com/vpndetection-io/sdk-rust-axum/commit/54c23b529de1454920e980bd262b6f44151e0247))
+
 ## 5.0.1 - 2026-12-04
 
 ### Fixes
