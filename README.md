@@ -202,7 +202,7 @@ Beyond a few million distinct visitors a day, stop calling the API per request: 
 
 ## Absent is not false
 
-A free key's answer leaves out `is_hosting`, `is_cdn`, the four proxy flags, `is_bot`, the carrier, satellite and service flags, `bot`, `user_agent`, `company`, `abuse` and the network's type in `asn`, and of the detail behind each flag it answers only Tor's and relay's. A field your plan does not include is `None`, which means "not in your plan" rather than "checked, and no", `is_vpn` and `asn.type` included.
+A free key's answer leaves out `is_hosting`, `is_cdn`, the five proxy flags (`is_ispproxy` among them), `is_bot`, the carrier, satellite and service flags, `bot`, `user_agent`, `company`, `abuse` and the network's type in `asn`, and of the detail behind each flag it answers only Tor's and relay's. A field your plan does not include is `None`, which means "not in your plan" rather than "checked, and no", `is_vpn` and `asn.type` included.
 
 ```rust
 # fn f(result: &vpndetection::Lookup) -> bool {
