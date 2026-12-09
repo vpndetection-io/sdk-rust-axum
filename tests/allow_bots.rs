@@ -1,7 +1,9 @@
 // `allow_bots` through a real axum router, built as the README builds it: the
 // request's own User-Agent reaches the API, and a verified crawler passes the
 // condition it otherwise meets. Every peer is a PUBLIC address, since a bogon
-// is answered locally and would pass all of this vacuously.
+// is answered locally and would pass all of this vacuously. The per-address
+// bound and the agents never sent run with the client's cache off, or a repeat
+// never reaches the stub.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -14,6 +16,7 @@ use axum::routing::get;
 use http::{Request, StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
+use vpndetection::Client;
 use vpndetection::middleware::{Condition, OnMissingField, Options};
 use vpndetection_axum::{MaybeFound, VPNDetection};
 
@@ -23,17 +26,32 @@ const GOOGLEBOT: &str = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.goo
 /// The `user_agent` and the key each lookup carried.
 type Seen = Arc<Mutex<Vec<(Option<String>, Option<String>)>>>;
 
-/// A stub API answering every lookup with one verdict, recording what each
-/// lookup carried.
+/// A stub API answering every lookup with one verdict (or, given a bare answer,
+/// each lookup carrying an agent with the verdict and one carrying none with
+/// that), recording what each lookup carried.
 #[derive(Clone)]
 struct Api {
     verdict: Option<&'static str>,
+    /// The `bot` member a lookup carrying no agent is answered with.
+    bare_bot: Option<Value>,
     seen: Seen,
+    ips: Arc<Mutex<Vec<String>>>,
 }
 
 impl Api {
     async fn start(verdict: Option<&'static str>) -> (String, Self) {
-        let api = Self { verdict, seen: Arc::new(Mutex::new(Vec::new())) };
+        Self::start_with(verdict, None).await
+    }
+
+    /// A lookup carrying an agent is answered with `verdict`, one carrying none
+    /// with `bare_bot` as its `bot` member.
+    async fn start_with(verdict: Option<&'static str>, bare_bot: Option<Value>) -> (String, Self) {
+        let api = Self {
+            verdict,
+            bare_bot,
+            seen: Arc::new(Mutex::new(Vec::new())),
+            ips: Arc::new(Mutex::new(Vec::new())),
+        };
         let app = Router::new().route("/{ip}", get(lookup)).with_state(api.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -54,9 +72,18 @@ async fn lookup(
 ) -> axum::Json<Value> {
     let key = headers.get(http::header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     api.seen.lock().unwrap().push((query.get("user_agent").cloned(), key.map(str::to_owned)));
+    api.ips.lock().unwrap().push(ip.clone());
     let mut body = json!({ "ip": ip, "is_vpn": false, "is_hosting": true });
-    if let Some(verdict) = api.verdict {
-        body["user_agent"] = json!({ "agent": "Googlebot", "kind": "bot", "verdict": verdict });
+    let sent_agent = query.contains_key("user_agent");
+    match (&api.bare_bot, sent_agent) {
+        // A stub with a bare answer serves a verdict only to the agent it was sent.
+        (Some(bot), false) => body["bot"] = bot.clone(),
+        _ => {
+            if let Some(verdict) = api.verdict {
+                body["user_agent"] =
+                    json!({ "agent": "Googlebot", "kind": "bot", "verdict": verdict });
+            }
+        }
     }
     axum::Json(body)
 }
@@ -189,5 +216,97 @@ async fn a_bogon_peer_with_a_crawler_agent_is_no_plan_gap() {
                 "{peer}, {action:?}: {warned:?}"
             );
         }
+    }
+}
+
+/// A crawler's agent, distinct per `n`, naming a crawler on the generic terms
+/// (`bot`, `+http`) alone so it is no one the core knows by name.
+fn crawler(n: u32) -> String {
+    format!("Mozilla/5.0 (compatible; TestBot{n}/1.0; +http://testbot{n}.example/info)")
+}
+
+const CHROME: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) \
+Chrome/120.0.0.0 Safari/537.36";
+
+/// The layer mounted as the README mounts it, but on a client with its cache
+/// off, so a repeat of an agent reaches the stub again.
+fn uncached_app(base_url: &str, options: impl FnOnce(Options) -> Options) -> Router {
+    let client =
+        Client::builder().api_key("key").base_url(base_url).no_cache().build().expect("client");
+    let options = options(
+        Options::new()
+            .client(client)
+            .allow_bots(true)
+            .block_condition(vec![Condition::from([("is_hosting", true)])]),
+    );
+    Router::new()
+        .route("/", get(|| async { "ok" }))
+        .layer(VPNDetection::new(options).expect("build"))
+}
+
+async fn status(app: &Router, peer: &str, user_agent: Option<&str>) -> u16 {
+    call_from(app.clone(), peer, user_agent).await.0.as_u16()
+}
+
+/// Five crawler agents from one address: four reach the API as agents, the
+/// fifth is sent bare and the request refused unless the bare answer says the
+/// address's operator vouches for it. A repeat is sent again, and another
+/// address has its own four.
+#[tokio::test]
+async fn a_fifth_agent_from_one_address_is_sent_bare_and_passes_only_when_bot_verified() {
+    for (bare_bot, fifth) in [(json!({}), 403), (json!({ "verified": true }), 200)] {
+        let (base_url, api) = Api::start_with(Some("verified"), Some(bare_bot.clone())).await;
+        let app = uncached_app(&base_url, |options| options);
+        let agents: Vec<String> = (1..=5).map(crawler).collect();
+
+        let mut statuses = Vec::new();
+        for agent in &agents {
+            statuses.push(status(&app, PEER, Some(agent)).await);
+        }
+        assert_eq!(statuses, [200, 200, 200, 200, fifth], "{bare_bot}");
+        let mut want: Vec<Option<String>> = agents[..4].iter().cloned().map(Some).collect();
+        want.push(None);
+        assert_eq!(
+            api.agents(),
+            want,
+            "{bare_bot}: four agents are sent, the fifth lookup is bare"
+        );
+
+        assert_eq!(status(&app, PEER, Some(&agents[0])).await, 200, "{bare_bot}: a known agent");
+        assert_eq!(api.agents().get(5), Some(&Some(agents[0].clone())), "{bare_bot}: resent");
+
+        let other = "66.249.66.9";
+        assert_eq!(status(&app, other, Some(&agents[4])).await, 200, "{bare_bot}: other address");
+        assert_eq!(api.agents().get(6), Some(&Some(agents[4].clone())), "{bare_bot}: its own four");
+        let ips = api.ips.lock().unwrap().clone();
+        assert_eq!(ips.len(), 7, "{bare_bot}");
+        assert_eq!(ips[6], other, "{bare_bot}");
+        assert!(ips[..6].iter().all(|ip| ip == PEER), "{bare_bot}: {ips:?}");
+    }
+}
+
+/// A browser's agent is never sent, even where the stub would answer `verified`
+/// to any agent it is given: the lookup is bare and the condition refuses.
+#[tokio::test]
+async fn a_browser_agent_is_never_sent() {
+    let (base_url, api) = Api::start_with(Some("verified"), Some(json!({}))).await;
+    let app = uncached_app(&base_url, |options| options);
+    assert_eq!(status(&app, PEER, Some(CHROME)).await, 403, "a browser passed as a verified bot");
+    assert_eq!(api.agents(), [None]);
+}
+
+/// A condition on `user_agent` meets no gap on a request that sent no agent, a
+/// browser's included: under `Fail` the request is no 500.
+#[tokio::test]
+async fn a_user_agent_condition_with_no_agent_sent_is_no_plan_gap() {
+    for user_agent in [None, Some(CHROME)] {
+        let (base_url, api) = Api::start_with(None, Some(json!({}))).await;
+        let app = uncached_app(&base_url, |options| {
+            options.on_missing_field(OnMissingField::Fail).block_condition(vec![Condition::from([
+                ("user_agent", Condition::from([("verdict", "spoofed")])),
+            ])])
+        });
+        assert_eq!(status(&app, PEER, user_agent).await, 200, "{user_agent:?}");
+        assert_eq!(api.agents(), [None], "{user_agent:?}");
     }
 }
