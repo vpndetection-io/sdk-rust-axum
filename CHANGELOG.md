@@ -2,6 +2,13 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 5.0.3 - 2026-12-09
+
+### Fixes
+
+- Require vpndetection 7.1.1: a NaN in a block condition is refused, a misspelled bound operator is reported, and an optional detail member is no plan gap ([`ffdd982`](https://github.com/vpndetection-io/sdk-rust-axum/commit/ffdd98258e0d1fa8be84c3cc67360758b63cdb1a))
+- README: a list member matches when any element does ([`3d55a06`](https://github.com/vpndetection-io/sdk-rust-axum/commit/3d55a06d76a27a3d6021dbd4aef1917a84814195))
+
 ## 5.0.2 - 2026-12-05
 
 ### Features
