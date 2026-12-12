@@ -149,6 +149,8 @@ use vpndetection::middleware::{Options, header};
 Options::new().ip_selector(header("CF-Connecting-IP")); // or True-Client-IP
 ```
 
+That header is read from every connection, whatever your proxy settings, so name it only when your edge is the one way in: let only its published address ranges reach the app, or have your own proxy drop the header from every other connection. Otherwise a visitor who reaches the app directly picks the address that gets looked up.
+
 `xff(0)` reads the left-most `X-Forwarded-For` entry. The left-most entry is whatever the caller sent, since proxies append to that header, so trust it only when an edge you control overwrites it. If you know how many proxies sit in front, count from the right instead: `xff(1)` is the address your nearest proxy saw.
 
 Anything else, pass your own closure. It receives a `RequestView` and returns an address:
