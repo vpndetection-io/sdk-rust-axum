@@ -18,7 +18,7 @@ cargo add vpndetection-axum vpndetection
 
 Requires Rust 1.85 or newer, and axum 0.8.
 
-**Start with a free API key**, no card needed: create one in the [console](https://app.vpndetection.io) and pass it in. A free key answers the core answer on its organization's quota: `is_vpn`, Tor and relay detection, country-level `location` and `asn` without its `type`, and no paid field. Past the quota, each lookup fails as `quota_exceeded` until the quota resets ([below](#when-a-lookup-fails)). The Data plan answers every field, the hosting, CDN and proxy flags, the provider behind each flag, `is_bot` and `bot` (whether a bot uses the address, and whose) and the network's type among them.
+**Start with a free API key**, no card needed: create one in the [console](https://app.vpndetection.io) and pass it in. A free key answers the core answer on its organization's quota: `is_vpn`, Tor and relay detection, country-level `location` and `asn` without its `type`, and no paid field. Past the quota, each lookup fails as `quota_exceeded` until the quota resets ([below](#when-a-lookup-fails)). A paid plan answers more fields, each plan its own set ([pricing](https://vpndetection.io/pricing)): the hosting, CDN and proxy flags, the provider behind each flag, `is_bot` and `bot` (whether a bot uses the address, and whose) and the network's type among them. A field your plan does not answer is absent from the answer.
 
 ```rust
 use axum::{Router, routing::get};
@@ -89,7 +89,7 @@ vec![
     Condition::from([("is_resproxy", true)]),
 ];
 
-// a bot whose operator vouches for the address, on a paid plan
+// a bot whose operator vouches for the address, on a plan that answers it
 Condition::from([("bot", Condition::from([("verified", true)]))]);
 ```
 
@@ -119,7 +119,7 @@ Options::new()
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-It is off by default, so the cache holds one answer per address rather than one per agent. Any other agent, or none, is not sent, since its verdict could only be `not_bot`. One address is looked up with at most four crawler agents an hour: past those its lookup sends none, and a request passes as a crawler only where the answer's `bot.verified` is true. A verdict comes with a paid plan: a free key's answer carries none, so nothing is let through and the middleware says so once, as `on_missing_field` says. `bot` is a paid plan's too, so a free key gets no bot pass. With it on, a condition can name the verdict too: `Condition::from([("user_agent", Condition::from([("verdict", "spoofed")]))])` refuses a request posing as a crawler.
+It is off by default, so the cache holds one answer per address rather than one per agent. Any other agent, or none, is not sent, since its verdict could only be `not_bot`. One address is looked up with at most four crawler agents an hour: past those its lookup sends none, and a request passes as a crawler only where the answer's `bot.verified` is true. A verdict comes with a plan that answers it: a free key's answer carries none, so nothing is let through and the middleware says so once, as `on_missing_field` says. `bot` comes with a plan that answers it too, so a free key gets no bot pass. With it on, a condition can name the verdict too: `Condition::from([("user_agent", Condition::from([("verdict", "spoofed")]))])` refuses a request posing as a crawler.
 
 Replace the refusal with `on_blocked`:
 
