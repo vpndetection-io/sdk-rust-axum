@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 5.0.4 - 2026-12-17
+
+### Fixes
+
+- Require vpndetection 7.1.2: serde_json past three advisories, one cache entry for every spelling of an IPv6 address ([`3d1113a`](https://github.com/vpndetection-io/sdk-rust-axum/commit/3d1113ab6e9557aed12eeb5e6cca88d7a001c789))
+
 ## 5.0.3 - 2026-12-09
 
 ### Fixes
