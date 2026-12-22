@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 5.0.5 - 2026-12-22
+
+### Fixes
+
+- Require vpndetection 7.1.3: zoned bogons answered locally ([`017e394`](https://github.com/vpndetection-io/sdk-rust-axum/commit/017e39481dcd9e90656fe9442ba589a57db53f0d))
+
 ## 5.0.4 - 2026-12-17
 
 ### Fixes
