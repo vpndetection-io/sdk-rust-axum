@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 5.0.6 - 2026-12-23
+
+### Fixes
+
+- Require vpndetection 7.1.4: allow_bots fixes, and dependencies past their advisories ([`5138225`](https://github.com/vpndetection-io/sdk-rust-axum/commit/5138225a23e430da760a5f58c20a2d5eabd8c068))
+
 ## 5.0.5 - 2026-12-22
 
 ### Fixes
