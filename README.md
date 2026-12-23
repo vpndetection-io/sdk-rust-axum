@@ -4,215 +4,177 @@
 [![docs.rs](https://img.shields.io/docsrs/vpndetection-axum)](https://docs.rs/vpndetection-axum)
 [![license](https://img.shields.io/github/license/vpndetection-io/sdk-rust-axum.svg)](LICENSE)
 
-The official [axum](https://github.com/tokio-rs/axum) middleware for the [VPNDetection](https://vpndetection.io/?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum) API: it checks each visitor's IP for VPN, Tor and proxy use, and can block them with a 403.
-
-It classifies the visitor behind each request as VPN, residential proxy, Tor, hosting, CDN or relay, and puts the answer on the request. Blocking is opt-in.
-
-It is a `tower::Layer`, so it works in any tower stack, not only axum.
+A tower layer for axum that looks each visitor up, and an extractor that gives your handler the answer: a VPN, Tor, a proxy or a relay. The lookups go to the [VPNDetection](https://vpndetection.io/?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum) API, and nobody is refused until you ask for it.
 
 ## Getting Started
 
 ```bash
-cargo add vpndetection-axum vpndetection
+cargo add vpndetection-axum
 ```
 
-Requires Rust 1.85 or newer, and axum 0.8.
+It fits axum 0.8 on Rust 1.85 or newer. Get an API key first ([free](https://app.vpndetection.io/auth/signup?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum), without a card) and put it in `VPNDETECTION_API_KEY`.
 
-**Start with a free API key**, no card needed: create one in the [console](https://app.vpndetection.io/?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum) and pass it in. A free key returns the core fields on its organization's quota: `is_vpn`, Tor and relay detection, country-level `location` and `asn` without its `type`, and no paid field. Past the quota, each lookup fails as `quota_exceeded` until the quota resets ([below](#when-a-lookup-fails)). A paid plan answers more fields, each plan its own set ([pricing](https://vpndetection.io/pricing?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum)): the hosting, CDN and proxy flags, the provider behind each flag, `is_bot` and `bot` (whether a bot uses the address, and whose) and the network's type among them. A field your plan does not answer is absent from the answer.
+Suppose you pay people to answer a survey. With a VPN, one of them can be the whole panel. This route looks at where a set of answers comes from before it pays:
 
 ```rust
-use axum::{Router, routing::get};
-use vpndetection::middleware::Options;
+use std::net::SocketAddr;
+
+use axum::{Router, routing::post};
+use vpndetection_axum::middleware::{Lookup, Options};
 use vpndetection_axum::{Found, VPNDetection};
+
+/// What stands between a set of answers and its reward.
+fn judge(visitor: &Lookup) -> &'static str {
+    let Some(result) = &visitor.result else {
+        eprintln!("paid unchecked to {:?}: {:?}", visitor.ip, visitor.error);
+        return "record";
+    };
+    if result.is_relay == Some(true) {
+        "allow" // an iPhone's Private Relay, or an office
+    } else if result.is_tor == Some(true) || result.is_vpn == Some(true) {
+        "ask"
+    } else {
+        "allow"
+    }
+}
+
+async fn answers(Found(visitor): Found) -> &'static str {
+    match judge(&visitor) {
+        "ask" => "Thank you. Type in the code we've texted you, and the reward is yours.",
+        _ => "Thank you. The reward is in your account.",
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let guard = VPNDetection::new(
-        Options::new().api_key(std::env::var("VPNDETECTION_API_KEY")?),
-    )?;
-
-    let app = Router::new().route("/", get(hello)).layer(guard);
+    let key = std::env::var("VPNDETECTION_API_KEY")?;
+    let guard = VPNDetection::new(Options::new().api_key(key))?;
+    let app = Router::new().route("/answers", post(answers)).route_layer(guard);
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .await?;
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
 }
-
-async fn hello(Found(found): Found) -> &'static str {
-    match found.result.as_ref().and_then(|r| r.is_vpn) {
-        Some(true) => "Hello, VPN user",
-        _ => "Hello",
-    }
-}
 ```
 
-By default nothing is blocked. Every request carries a `Lookup` and your own code decides what to do with it, since whether a VPN visitor is a problem depends on what they're doing.
+Someone who browses over a VPN every day is still paid, one text message later. Pay each phone number once, and the person who is thirty people has a problem. If the lookup fails the reward is paid at once, and your log has the address.
 
-`Found` rejects with `500` on a route the layer does not cover, which is a wiring mistake rather than something a visitor can cause. Use `MaybeFound` where that is deliberate.
+## Serve it with the address, or nobody is checked
 
-## Blocking
+axum doesn't say who connected unless you ask, and that's what `into_make_service_with_connect_info` does. With a plain `axum::serve(listener, app)` the program compiles and runs, and pays everybody at once. Only the log knows:
 
-Set a `block_condition` and a matching request is answered with `403` and never reaches your handlers.
-
-```rust
-use vpndetection::middleware::{Condition, Options};
-
-Options::new()
-    .api_key(std::env::var("VPNDETECTION_API_KEY")?)
-    .block_condition(vec![Condition::from([("is_vpn", true)])]);
-# Ok::<(), Box<dyn std::error::Error>>(())
+```text
+[vpndetection] could not resolve a client address from this request; pass an ip_selector that knows where yours comes from
+paid unchecked to None: Some(Config("no client address on the request"))
 ```
 
-A condition is written in the shape of a result, keyed by the same names the API uses, and only the members you name are considered. That lets it reach the evidence, not just the flags:
+A test that calls the router with tower's `oneshot` has no connection either, so give the request one. It's also how you play a visitor on a VPN. `154.47.27.200` is one of Aura's servers in Brussels:
 
 ```rust
-use vpndetection::middleware::{Bound, Condition};
+use axum::{body::Body, extract::ConnectInfo, http::Request};
+use tower::ServiceExt; // cargo add --dev tower --features util
 
-// one provider
-Condition::new()
-    .with("is_vpn", true)
-    .with("vpn", Condition::from([("provider", "nordvpn")]));
+let mut request = Request::post("/answers").body(Body::empty())?;
+request.extensions_mut().insert(ConnectInfo(SocketAddr::from(([154, 47, 27, 200], 443))));
 
-// a numeric threshold
-Condition::from([("resproxy", Condition::from([("hits", Bound::gte(5.0))]))]);
+let answer = app.oneshot(request).await?;
+```
 
-// any of these
-Condition::from([("vpn", Condition::from([("confidence", vec!["high", "medium"])]))]);
+Insert `ConnectInfo` itself, as here. The layer doesn't read axum's `MockConnectInfo`.
 
-// a list is OR
-vec![
+## Behind a proxy, count from the right
+
+The connection now comes from your proxy, and axum has no setting for proxies it may trust. So tell the layer where the visitor's address is:
+
+| In front of your app | Selector |
+| --- | --- |
+| nothing | none |
+| a load balancer that adds to `X-Forwarded-For`, or nginx once you've set it to | `xff(1)` |
+| a load balancer, and nginx behind it | `xff(2)` |
+| nginx on a Unix socket, where the connection has no address | `xff(1)` |
+| Cloudflare, and no way around it | `header("CF-Connecting-IP")` |
+
+```rust
+use vpndetection_axum::middleware::xff;
+
+let options = Options::new().api_key(key).ip_selector(xff(1));
+```
+
+Both selectors believe whoever connects, so only the proxy should be able to reach the port. Don't count a proxy that isn't there. When the header has fewer entries than you count, and always with `xff(0)`, you get the one on the left, and visitors write that one themselves.
+
+The address that was looked up is `visitor.ip`. If a live server logs `resolved the client address as 127.0.0.1`, or another private address, you're checking your own proxy, and it will never be on a VPN. [The visitor's address](https://docs.vpndetection.io/get-started/visitor-address?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum) shows what each kind of proxy sends.
+
+## Use `route_layer`, so a 404 costs nothing
+
+With `.layer(guard)` the check also runs for paths your app doesn't have. A scanner that tries `/wp-login.php` from a thousand addresses then costs you a thousand lookups. `.route_layer(guard)` waits until a route has matched.
+
+To cover one handler, layer the method: `post(answers).layer(guard.clone())`. Clones share their cache, so an address checked in one place is known in the others. A route you add after the layer isn't covered, and there `Found` answers `500`. Use `MaybeFound` in a handler that may run without it.
+
+## Refuse somebody before the handler
+
+```rust
+use axum::{http::StatusCode, response::IntoResponse};
+use vpndetection_axum::middleware::Condition;
+
+let guard = VPNDetection::new(Options::new().api_key(key).block_condition(vec![
     Condition::from([("is_tor", true)]),
-    Condition::from([("is_resproxy", true)]),
-];
-
-// a bot whose operator vouches for the address, on a plan that answers it
-Condition::from([("bot", Condition::from([("verified", true)]))]);
+    Condition::from([("vpn", Condition::from([("provider", vec!["airvpn", "mullvad"])]))]),
+]))?
+.on_blocked(|_request, _visitor| {
+    (StatusCode::FORBIDDEN, "We can't pay for answers sent over Tor or this VPN.").into_response()
+});
 ```
 
-Values are matched by equality, strings without regard to case. A `Vec` means any-of. `Bound::gte`, `gt`, `lte` and `lt` compare numbers and chain into a range (`Bound::gte(5.0).and_lt(100.0)`); every bound you give must hold. A term on a member the answer holds as a list (`web`, `pubproxy.protocols`, `bittorrent.clients`, `bot.agents`, `bot.categories`) matches when any element matches it: a value or a `Vec` is compared with each element, a nested term must match one element whole, and a bound holds for one element's number. A list the answer serves empty matches nothing, and is not reported as a member your plan lacks. Members set to `false` or `Value::Null` are ignored, so a condition states the signals you act on; one that constrains nothing would match every request, and is refused when the middleware is built rather than silently blocking all your traffic.
+Whoever fits one condition of the list is refused, with a `403` unless `on_blocked` answers something else. To turn every VPN away, write `("is_vpn", true)` in a condition of its own. Naming the provider takes a [plan that answers it](https://vpndetection.io/pricing?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum). Two terms in one condition must both hold, a `vec!` as a value means any of them, and a number is compared with `Bound::gte(5.0)`.
 
-A policy that lives in your app's config rather than in its source is read with `from_json`, which takes the same shape:
+The names are text, so the compiler can't catch `is_torr`. The layer warns once that your plan doesn't include it, and refuses nobody. It says nothing at all about a slip inside an object, such as `providr`, so test each condition with an address it should refuse. `on_missing_field(OnMissingField::Fail)` turns the warning into a `500` that names the field. Keep that to tests, and send them a public address, since `127.0.0.1` passes.
 
-```rust
-let condition = vpndetection::middleware::from_json(&serde_json::json!({
-    "is_vpn": true,
-    "vpn": { "provider": ["nordvpn", "mullvad"] },
-}))?;
-# Ok::<(), Box<dyn std::error::Error>>(())
-```
+A condition has no "unless". `("is_relay", false)` is ignored, and a condition with nothing else in it stops the program as it starts. So a rule on `is_hosting` or `is_resproxy` belongs in `judge`, below the relay. In a condition it would refuse iPhones on Private Relay. [What a block condition can say](https://docs.vpndetection.io/get-started/web-apps?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum#what-a-block-condition-can-say) has more of them, and `from_json` reads them from your settings.
 
-### Let verified crawlers through
+`allow_bots(true)` lets Googlebot and other crawlers past the condition when their owner vouches for the address. It needs a plan that answers `user_agent`. The header of a request that names a crawler is sent along with the address, for at most four different names an hour from one address, so nobody can invent names until your quota is gone.
 
-`allow_bots(true)` sends a request's own `User-Agent` with its lookup when it names a crawler, and a request whose answer's `user_agent` verdict is `verified`, a real Googlebot say, is never refused, whatever `block_condition` matches. The answer still reaches your handler, its `user_agent` naming the agent and the verdict:
+## When no answer comes
 
-```rust
-use vpndetection::middleware::{Condition, Options};
+The visitor gets in, whatever the condition says. `visitor.result` is `None` and `visitor.error` has the reason. With `fail_closed(true)` they get the `403` instead, for a route where that's the smaller harm.
 
-Options::new()
-    .api_key(std::env::var("VPNDETECTION_API_KEY")?)
-    .allow_bots(true)
-    .block_condition(vec![Condition::from([("is_hosting", true)])]);
-# Ok::<(), Box<dyn std::error::Error>>(())
-```
-
-It is off by default, so the cache holds one answer per address rather than one per agent. Any other agent, or none, is not sent, since its verdict could only be `not_bot`. One address is looked up with at most four crawler agents an hour: past those its lookup sends none, and a request passes as a crawler only where the answer's `bot.verified` is true. A verdict comes with a plan that answers it: a free key's answer carries none, so nothing is let through and the middleware says so once, as `on_missing_field` says. `bot` comes with a plan that answers it too, so a free key gets no bot pass. With it on, a condition can name the verdict too: `Condition::from([("user_agent", Condition::from([("verdict", "spoofed")]))])` refuses a request posing as a crawler.
-
-Replace the refusal with `on_blocked`:
-
-```rust
-# use axum::response::IntoResponse;
-# use vpndetection::middleware::Options;
-# fn f() -> Result<(), Box<dyn std::error::Error>> {
-vpndetection_axum::VPNDetection::new(Options::new().api_key(std::env::var("VPNDETECTION_API_KEY")?))?
-    .on_blocked(|_parts, _found| {
-        (axum::http::StatusCode::FORBIDDEN, "VPN not allowed").into_response()
-    });
-# Ok(())
-# }
-```
-
-## Where the client address comes from
-
-Get this setting right, or none of the above works.
-
-By default the middleware reads axum's `ConnectInfo<SocketAddr>`, which is the socket peer, and which is **absent entirely unless you serve the app with `into_make_service_with_connect_info`**, as the example above does. Behind nginx, a load balancer, or a CDN, that peer is your proxy, and that is the address that gets checked: VPN visitors pass unnoticed, and if it is a hosting address, a hosting rule blocks everyone. nginx on the same machine is `127.0.0.1` and a load balancer usually has a private address, which the middleware answers locally without a lookup, flagging nobody and logging a warning.
-
-For an edge that writes the address into its own header, name the header:
-
-```rust
-use vpndetection::middleware::{Options, header};
-
-Options::new().ip_selector(header("CF-Connecting-IP")); // or True-Client-IP
-```
-
-That header is read from every connection, whatever your proxy settings, so name it only when your edge is the one way in: let only its published address ranges reach the app, or have your own proxy drop the header from every other connection. Otherwise a visitor who reaches the app directly picks the address that gets looked up.
-
-`xff(0)` reads the left-most `X-Forwarded-For` entry. The left-most entry is whatever the caller sent, since proxies append to that header, so trust it only when an edge you control overwrites it. If you know how many proxies sit in front, count from the right instead: `xff(1)` is the address your nearest proxy saw.
-
-Anything else, pass your own closure. It receives a `RequestView` and returns an address:
+The layer prints that your quota is used up, once a minute at most. It prints nothing about a revoked key or a lookup that timed out, so keep the `eprintln!` from `judge`. If it says `Unauthorized`, every visitor gets in unchecked until you change the key. To have the layer's own lines in your log as well, pass `on_warn` and `on_error`:
 
 ```rust
 use std::sync::Arc;
-use vpndetection::middleware::{IpSelector, Options};
 
-let mine: IpSelector = Arc::new(|view| (view.header)("x-real-ip"));
-Options::new().ip_selector(mine);
+let options = Options::new()
+    .api_key(key)
+    .on_warn(Arc::new(|line| tracing::warn!("{line}")))
+    .on_error(Arc::new(|line| tracing::error!("{line}")));
 ```
 
-If the address resolves to a private one, the middleware says so once through `on_warn`. That is expected on localhost and is the signal to fix your configuration anywhere else.
+## Options
 
-## When a lookup fails
+| On `Options` | What it does | Default |
+| --- | --- | --- |
+| `api_key` | signs the lookups | |
+| `client` | uses a `vpndetection::Client` you have, with its cache, timeout and retries | builds one |
+| `timeout` | how long a visitor waits for an answer | 2.5 seconds |
+| `retries` | tries again after a failure | 0 |
+| `ip_selector` | `xff(n)`, `header(name)`, or an `Arc` of your own closure | the connection's address |
+| `block_condition` | refuses whoever fits | refuses nobody |
+| `allow_bots` | lets verified crawlers past it | `false` |
+| `fail_closed` | refuses when there's no answer | `false` |
+| `on_missing_field` | `Warn`, `Fail` or `Ignore` a field your plan lacks | `OnMissingField::Warn` |
+| `on_warn`, `on_error` | take the layer's messages | stderr |
 
-The request is let through, and the reason is on `Lookup::error`. Our outage should not become yours, so a network failure, an exhausted quota or a rejected key all fail open.
+`on_blocked` and `skip` go on `VPNDetection` itself. `skip(|request| request.method == Method::GET)` leaves those requests alone, and `Found` answers `500` for them too.
 
-A lookup past the organization's quota is a failed one. The API answers it with a `429`, which `vpndetection` raises as `quota_exceeded`, and so it does an answer whose `cap_reached` is true (none is today): the request is let through with no answer attached and no condition evaluated, or refused with `fail_closed`, and `Lookup::error` names `quota_exceeded`. Each such failure is logged as an error through `on_error` (`eprintln!` by default), at most once a minute per middleware however many requests are past the quota, so a site that fails open still hears of it.
+An answer is kept for an hour, so most visitors wait once. If the lookups still add up, [weigh them against a file](https://docs.vpndetection.io/get-started/api-or-database?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum) on your own server. The layer also wraps other tower services, as long as they answer with axum's `Response`. A slim container image needs `ca-certificates`, or `VPNDetection::new` fails. The [Rust library's page](https://docs.vpndetection.io/integrations/rust?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum) says more about what's underneath.
+
+## A flag can be `None`
 
 ```rust
-# use vpndetection_axum::Found;
-async fn handler(Found(found): Found) -> &'static str {
-    if let Some(error) = &found.error {
-        tracing::warn!(%error, "vpndetection unavailable");
-    }
-    "ok"
-}
+result.is_hosting == Some(true); // false as well when nobody looked
+result.is_hosting.is_none();     // your plan doesn't answer it
 ```
 
-Set `fail_closed(true)` to block instead. Private addresses are answered locally and never fail, so this will not lock you out in development.
-
-## Cost and latency
-
-Answers are cached per middleware for an hour, so a returning visitor costs nothing, and private addresses never leave the process. A cache miss is one request to our API, bounded at 2500 ms by default and not retried: on a request path, failing open fast beats holding a visitor while we retry. Both are adjustable, and so is the cache, through a client you build yourself and pass as `client`.
-
-Layer the routes that matter rather than the whole router, or skip what you do not care about:
-
-```rust
-# use vpndetection::middleware::Options;
-# fn f() -> Result<(), Box<dyn std::error::Error>> {
-vpndetection_axum::VPNDetection::new(Options::new().api_key(std::env::var("VPNDETECTION_API_KEY")?))?
-    .skip(|parts| parts.uri.path().starts_with("/healthz"));
-# Ok(())
-# }
-```
-
-If you already hold a `vpndetection::Client`, pass it as `client` and the middleware will share it rather than building a second cache.
-
-Beyond a few million distinct visitors a day, stop calling the API per request: [download the dataset](https://vpndetection.io/?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum#databases) and look addresses up locally instead.
-
-## Absent is not false
-
-A free key's answer leaves out `is_hosting`, `is_cdn`, the five proxy flags (`is_ispproxy` among them), `is_bot`, the carrier, satellite and service flags, `bot`, `user_agent`, `company`, `abuse` and the network's type in `asn`, and of the detail behind each flag it answers only Tor's and relay's. A field your plan does not include is `None`, which means "not in your plan" rather than "checked, and no", `is_vpn` and `asn.type` included.
-
-```rust
-# fn f(result: &vpndetection::Lookup) -> bool {
-result.is_hosting.unwrap_or(false)   // when you only want the flag
-# }
-```
-
-A `block_condition` naming a member your plan does not serve, `is_bot` or `asn.type` on a free key, can never match and is reported by its path, so the middleware warns once instead of failing silently. Set `on_missing_field(OnMissingField::Fail)` to make it an error.
+The first line can't tell you whether a rule works, so try the second one with your own key. [Plans and fields](https://docs.vpndetection.io/get-started/plans-and-fields?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum#a-missing-field-is-not-false) lists what comes with which plan.
 
 ## Other Libraries
 

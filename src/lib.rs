@@ -5,8 +5,8 @@
 //! hosting, CDN, relay - and puts the answer on the request. Blocking is
 //! opt-in.
 //!
-//! It is a [`tower_layer::Layer`], so it works in any tower stack, not only
-//! axum.
+//! It is a [`tower_layer::Layer`], so it also wraps a tower service on its own,
+//! as long as that service answers with axum's `Response`.
 //!
 //! ```no_run
 //! use axum::{Router, routing::get};
