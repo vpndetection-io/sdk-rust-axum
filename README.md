@@ -165,7 +165,7 @@ let options = Options::new()
 
 `on_blocked` and `skip` go on `VPNDetection` itself. `skip(|request| request.method == Method::GET)` leaves those requests alone, and `Found` answers `500` for them too.
 
-An answer is kept for an hour, so most visitors wait once. If the lookups still add up, [weigh them against a file](https://docs.vpndetection.io/get-started/api-or-database?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum) on your own server. The layer also wraps other tower services, as long as they answer with axum's `Response`. A slim container image needs `ca-certificates`, or `VPNDetection::new` fails. The [Rust library's page](https://docs.vpndetection.io/integrations/rust?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum) says more about what's underneath.
+An answer is kept for an hour, so most visitors wait once. If the lookups still add up, [weigh them against a file](https://docs.vpndetection.io/get-started/api-or-database?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum) on your own server. The layer also wraps other tower services, as long as they answer with axum's `Response`. A slim container image needs `ca-certificates`, or `VPNDetection::new` fails. The [Rust library's page](https://docs.vpndetection.io/sdks/rust?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum) says more about what's underneath.
 
 ## A flag can be `None`
 
