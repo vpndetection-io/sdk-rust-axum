@@ -182,13 +182,20 @@ where
             let found = {
                 // Every line of a repeated header, joined as one list (RFC 9110
                 // section 5.3): reading the first alone let a visitor's own
-                // `X-Forwarded-For` line stand in front of the proxy's.
+                // `X-Forwarded-For` line stand in front of the proxy's. A line
+                // is read whatever bytes it holds, since dropping one a proxy
+                // appended to a visitor's loses the visitor's address.
                 let header = |name: &str| {
-                    let mut lines =
-                        parts.headers.get_all(name).iter().filter_map(|v| v.to_str().ok());
-                    let first = lines.next()?.to_owned();
-                    Some(lines.fold(first, |joined, line| joined + ", " + line))
+                    let mut lines = parts
+                        .headers
+                        .get_all(name)
+                        .iter()
+                        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+                    let first = lines.next()?;
+                    Some(lines.fold(first, |joined, line| joined + ", " + &line))
                 };
+                // As axum's own extractor reads it: the connection's address,
+                // or the one a test put there with `MockConnectInfo`.
                 let framework_ip = || {
                     parts
                         .extensions

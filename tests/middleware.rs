@@ -336,6 +336,28 @@ async fn a_condition_on_an_is_vpn_the_answer_lacks_is_a_plan_gap() {
     assert_eq!(api.asked(), vec![PUBLIC_IP], "the second request came from the cache");
 }
 
+/// A header line holding bytes past ASCII is still read. Through 5.0.6 it was
+/// dropped whole, so a visitor who wrote one into `X-Forwarded-For` ahead of a
+/// proxy that appends to it had the proxy looked up instead of them.
+#[tokio::test]
+async fn a_header_line_holding_bytes_past_ascii_is_still_read() {
+    let api = Api::ok(json!({ "is_vpn": true })).await;
+    let options = api
+        .options()
+        .ip_selector(xff(1))
+        .block_condition(vec![Condition::from([("is_vpn", true)])]);
+    let app = app(guard(options));
+    let mut request = Request::builder().uri("/x").body(Body::empty()).expect("request");
+    let line = http::HeaderValue::from_bytes(b"\xc3\xa9, 45.83.91.1").expect("a header");
+    request.headers_mut().insert("x-forwarded-for", line);
+    request.extensions_mut().insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 7], 443))));
+
+    let answer = app.oneshot(request).await.expect("call");
+
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    assert_eq!(api.asked(), vec![PUBLIC_IP]);
+}
+
 #[tokio::test]
 async fn found_rejects_where_the_layer_is_not_mounted() {
     let unguarded: Router =
