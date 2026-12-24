@@ -80,7 +80,7 @@ request.extensions_mut().insert(ConnectInfo(SocketAddr::from(([154, 47, 27, 200]
 let answer = app.oneshot(request).await?;
 ```
 
-Insert `ConnectInfo` itself, as here. The layer doesn't read axum's `MockConnectInfo`.
+axum's `MockConnectInfo` works too, if you'd rather set one address for the whole app: `app.layer(MockConnectInfo(addr))`.
 
 ## Behind a proxy, count from the right
 

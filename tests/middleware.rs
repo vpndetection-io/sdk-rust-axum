@@ -14,6 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::connect_info::MockConnectInfo;
 use axum::extract::{ConnectInfo, State};
 use axum::response::IntoResponse;
 use axum::routing::get;
@@ -356,6 +357,27 @@ async fn a_header_line_holding_bytes_past_ascii_is_still_read() {
 
     assert_eq!(answer.status(), StatusCode::FORBIDDEN);
     assert_eq!(api.asked(), vec![PUBLIC_IP]);
+}
+
+/// axum's own `ConnectInfo` extractor falls back to `MockConnectInfo`, and so
+/// does the layer, so an app tested the way axum documents is checked in its
+/// tests. A real connection's address wins over the mock.
+#[tokio::test]
+async fn mock_connect_info_is_read_as_axum_reads_it() {
+    let api = Api::ok(json!({ "is_vpn": true })).await;
+    let refusing = api.options().block_condition(vec![Condition::from([("is_vpn", true)])]);
+    let mocked =
+        app(guard(refusing)).layer(MockConnectInfo(SocketAddr::from(([45, 83, 91, 1], 443))));
+
+    let (status, _) = call(mocked.clone(), "/x", None, &[]).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(api.asked(), vec![PUBLIC_IP]);
+
+    let (status, _) = call(mocked, "/x", Some("146.70.116.130"), &[]).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(api.asked(), vec![PUBLIC_IP, "146.70.116.130"]);
 }
 
 #[tokio::test]

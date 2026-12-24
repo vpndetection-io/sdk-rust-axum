@@ -58,6 +58,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::extract::ConnectInfo;
+use axum::extract::connect_info::MockConnectInfo;
 use axum::response::{IntoResponse, Response};
 use futures_util::future::BoxFuture;
 use http::{Request, StatusCode};
@@ -196,11 +197,15 @@ where
                 };
                 // As axum's own extractor reads it: the connection's address,
                 // or the one a test put there with `MockConnectInfo`.
+                // As axum's own extractor reads it: the connection's address,
+                // or the one a test put there with `MockConnectInfo`.
                 let framework_ip = || {
-                    parts
-                        .extensions
-                        .get::<ConnectInfo<SocketAddr>>()
-                        .map(|ConnectInfo(addr)| addr.ip().to_string())
+                    let connected = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+                    let mocked = || parts.extensions.get::<MockConnectInfo<SocketAddr>>();
+                    connected
+                        .map(|ConnectInfo(addr)| *addr)
+                        .or_else(|| mocked().map(|MockConnectInfo(addr)| *addr))
+                        .map(|addr| addr.ip().to_string())
                 };
                 core.evaluate(&RequestView { header: &header, framework_ip: &framework_ip }).await
             };
