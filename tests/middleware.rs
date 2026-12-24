@@ -385,14 +385,19 @@ async fn found_rejects_where_the_layer_is_not_mounted() {
             .expect("run");
         let stderr = String::from_utf8_lossy(&child.stderr);
         assert!(child.status.success(), "{stderr}");
-        assert_eq!(stderr.matches("extract MaybeFound instead").count(), 1, "{stderr}");
+        assert_eq!(stderr.matches("extract MaybeFound instead").count(), 2, "{stderr}");
+        for route in ["a request to /answers/{id} was", "a request to /b was"] {
+            assert_eq!(stderr.matches(route).count(), 1, "{route}: {stderr}");
+        }
+        assert!(!stderr.contains("/answers/7"), "the visitor's path: {stderr}");
         return;
     }
-    let unguarded: Router =
-        Router::new().route("/", get(|Found(_): Found| async { "unreachable" }));
+    let unguarded: Router = Router::new()
+        .route("/answers/{id}", get(|Found(_): Found| async { "unreachable" }))
+        .route("/b", get(|Found(_): Found| async { "unreachable" }));
 
-    for _ in 0..2 {
-        let (status, body) = call(unguarded.clone(), "/", Some(PUBLIC_IP), &[]).await;
+    for path in ["/answers/7", "/answers/7", "/b"] {
+        let (status, body) = call(unguarded.clone(), path, Some(PUBLIC_IP), &[]).await;
 
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "a wiring mistake, not a visitor's");
         assert_eq!(body, json!({ "error": "internal error" }));
@@ -425,6 +430,33 @@ async fn a_failed_condition_names_the_member_to_the_log_and_not_to_the_visitor()
     assert_eq!(errors.len(), 1, "once a minute, not once a request: {errors:?}");
     assert!(errors[0].contains("is_hosting"), "{}", errors[0]);
     assert!(errors[0].starts_with("a request was answered 500: block_condition"), "{errors:?}");
+}
+
+/// One reason must not silence another: which member a request meets depends on
+/// its answer and on the agent it sent.
+#[tokio::test]
+async fn each_reason_for_a_500_is_logged() {
+    let api = Api::ok(json!({ "is_vpn": true })).await;
+    let errors = Lines::default();
+    let sink = Arc::clone(&errors);
+    let guard = guard(
+        api.options()
+            .allow_bots(true)
+            .block_condition(vec![Condition::from([("is_hosting", true)])])
+            .on_missing_field(OnMissingField::Fail)
+            .on_error(Arc::new(move |m: &str| sink.lock().unwrap().push(m.to_owned()))),
+    );
+    let crawler = [("User-Agent", "Googlebot/2.1")];
+
+    for headers in [&crawler[..], &[], &crawler[..], &[]] {
+        let (status, _) = call(app(guard.clone()), "/x", Some(PUBLIC_IP), headers).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    let errors = errors.lock().unwrap();
+    assert_eq!(errors.len(), 2, "each reason once: {errors:?}");
+    assert!(errors[0].contains("user_agent"), "{errors:?}");
+    assert!(errors[1].contains("is_hosting"), "{errors:?}");
 }
 
 /// axum's own `ConnectInfo` extractor falls back to `MockConnectInfo`, and so

@@ -53,13 +53,14 @@
 //! Options::new().ip_selector(vpndetection::middleware::header("CF-Connecting-IP"));
 //! ```
 
+use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use axum::extract::ConnectInfo;
 use axum::extract::connect_info::MockConnectInfo;
+use axum::extract::{ConnectInfo, MatchedPath};
 use axum::response::{IntoResponse, Response};
 use futures_util::future::BoxFuture;
 use http::{Request, StatusCode};
@@ -74,7 +75,7 @@ pub use vpndetection::middleware;
 type Blocked = Arc<dyn Fn(&http::request::Parts, &Lookup) -> Response + Send + Sync>;
 type Skip = Arc<dyn Fn(&http::request::Parts) -> bool + Send + Sync>;
 
-/// How often a request answered `500` is logged, at most, per layer.
+/// How often one reason for a `500` is logged, at most, per layer.
 const LOG_EVERY: Duration = Duration::from_secs(60);
 
 /// The middleware, as a [`tower_layer::Layer`].
@@ -85,7 +86,7 @@ const LOG_EVERY: Duration = Duration::from_secs(60);
 /// A condition naming a member the plan does not serve, with
 /// [`middleware::OnMissingField::Fail`], answers `500` with
 /// `{"error":"internal error"}`, so a visitor learns nothing of your rule. The
-/// reason goes to [`Options::on_error`], at most once a minute.
+/// reason goes to [`Options::on_error`], each one at most once a minute.
 #[derive(Clone)]
 pub struct VPNDetection {
     core: Core,
@@ -246,20 +247,23 @@ where
 #[derive(Clone)]
 struct Failures {
     on_error: Option<Warn>,
-    logged: Arc<Mutex<Option<Instant>>>,
+    /// When each reason was last logged. The reasons are the condition's own
+    /// members, so there are only so many of them.
+    logged: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 impl Failures {
-    /// Logs why a request was answered `500`, at most once a minute: the
-    /// condition is at fault, so every request meets the same one.
+    /// Logs why a request was answered `500`, unless the same reason was logged
+    /// within the last minute: which members are missing depends on the answer,
+    /// so one reason must not silence another.
     fn log(&self, error: &ConditionError, now: Instant) {
-        let Ok(mut last) = self.logged.lock() else { return };
-        if last.is_some_and(|at| now.saturating_duration_since(at) < LOG_EVERY) {
+        let error = error.to_string();
+        let Ok(mut logged) = self.logged.lock() else { return };
+        if logged.get(&error).is_some_and(|at| now.saturating_duration_since(*at) < LOG_EVERY) {
             return;
         }
-        *last = Some(now);
-        drop(last);
-        let error = error.to_string();
+        logged.insert(error.clone(), now);
+        drop(logged);
         let reason = error.strip_prefix("vpndetection: ").unwrap_or(&error);
         let message = format!("a request was answered 500: {reason}");
         match &self.on_error {
@@ -267,6 +271,21 @@ impl Failures {
             None => eprintln!("[vpndetection] error: {message}"),
         }
     }
+}
+
+/// Prints why [`Found`] rejected, once for each route, named as the app wrote
+/// it rather than as the visitor asked for it.
+fn tell_not_behind_the_layer(route: Option<&MatchedPath>) {
+    static TOLD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let route = route.map_or("", MatchedPath::as_str);
+    if !TOLD.lock().is_ok_and(|mut told| told.insert(route.to_owned())) {
+        return;
+    }
+    let to = if route.is_empty() { String::new() } else { format!(" to {route}") };
+    eprintln!(
+        "[vpndetection] error: a request{to} was answered 500: the route is not behind the \
+         VPNDetection layer, or `skip` claimed the request; extract MaybeFound instead"
+    );
 }
 
 /// The body of a `500`, which tells a visitor nothing of the site's rule.
@@ -304,7 +323,7 @@ fn refuse(_parts: &http::request::Parts, _found: &Lookup) -> Response {
 /// a wiring mistake rather than something a visitor can cause. Use
 /// [`MaybeFound`] on a route that is deliberately outside the layer, or one
 /// `skip` claims. The body says only `internal error`; the reason is printed to
-/// standard error, once.
+/// standard error, once for each route.
 #[derive(Debug, Clone)]
 pub struct Found(pub Lookup);
 
@@ -320,14 +339,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Found {
         _state: &S,
     ) -> Result<Self, Self::Rejection> {
         parts.extensions.get::<Lookup>().cloned().map(Self).ok_or_else(|| {
-            static TOLD: Once = Once::new();
-            TOLD.call_once(|| {
-                eprintln!(
-                    "[vpndetection] error: a request was answered 500: this route is not behind \
-                     the VPNDetection layer, or `skip` claimed the request; extract MaybeFound \
-                     instead"
-                );
-            });
+            tell_not_behind_the_layer(parts.extensions.get::<MatchedPath>());
             internal_error()
         })
     }
