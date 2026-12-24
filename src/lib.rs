@@ -54,15 +54,16 @@
 //! ```
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Once};
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use axum::extract::ConnectInfo;
 use axum::extract::connect_info::MockConnectInfo;
 use axum::response::{IntoResponse, Response};
 use futures_util::future::BoxFuture;
 use http::{Request, StatusCode};
-use vpndetection::middleware::{Core, Lookup, Options, RequestView};
+use vpndetection::middleware::{ConditionError, Core, Lookup, Options, RequestView, Warn};
 
 pub use vpndetection::middleware;
 
@@ -73,21 +74,32 @@ pub use vpndetection::middleware;
 type Blocked = Arc<dyn Fn(&http::request::Parts, &Lookup) -> Response + Send + Sync>;
 type Skip = Arc<dyn Fn(&http::request::Parts) -> bool + Send + Sync>;
 
+/// How often a request answered `500` is logged, at most, per layer.
+const LOG_EVERY: Duration = Duration::from_secs(60);
+
 /// The middleware, as a [`tower_layer::Layer`].
 ///
-/// `.layer(guard)` on a [`axum::Router`], or anywhere a tower layer goes.
+/// `.layer(guard)` on a [`axum::Router`], or around any tower service that
+/// answers with axum's `Response`.
+///
+/// A condition naming a member the plan does not serve, with
+/// [`middleware::OnMissingField::Fail`], answers `500` with
+/// `{"error":"internal error"}`, so a visitor learns nothing of your rule. The
+/// reason goes to [`Options::on_error`], at most once a minute.
 #[derive(Clone)]
 pub struct VPNDetection {
     core: Core,
     on_blocked: Blocked,
     skip: Option<Skip>,
+    failures: Failures,
 }
 
 impl VPNDetection {
     /// Builds the middleware, refusing a condition that constrains nothing and
     /// building a client when [`Options::client`] was not set.
     pub fn new(options: Options) -> Result<Self, vpndetection::Error> {
-        Ok(Self { core: Core::new(options)?, on_blocked: Arc::new(refuse), skip: None })
+        let failures = Failures { on_error: options.on_error.clone(), logged: Arc::default() };
+        Ok(Self { core: Core::new(options)?, on_blocked: Arc::new(refuse), skip: None, failures })
     }
 
     /// Answers a request the condition matched, replacing the `403`.
@@ -136,6 +148,7 @@ impl<S> tower_layer::Layer<S> for VPNDetection {
             core: self.core.clone(),
             on_blocked: Arc::clone(&self.on_blocked),
             skip: self.skip.clone(),
+            failures: self.failures.clone(),
         }
     }
 }
@@ -147,6 +160,7 @@ pub struct VPNDetectionService<S> {
     core: Core,
     on_blocked: Blocked,
     skip: Option<Skip>,
+    failures: Failures,
 }
 
 impl<S, B> tower_service::Service<Request<B>> for VPNDetectionService<S>
@@ -173,6 +187,7 @@ where
         let core = self.core.clone();
         let on_blocked = Arc::clone(&self.on_blocked);
         let skip = self.skip.clone();
+        let failures = self.failures.clone();
 
         Box::pin(async move {
             let (mut parts, body) = request.into_parts();
@@ -197,8 +212,6 @@ where
                 };
                 // As axum's own extractor reads it: the connection's address,
                 // or the one a test put there with `MockConnectInfo`.
-                // As axum's own extractor reads it: the connection's address,
-                // or the one a test put there with `MockConnectInfo`.
                 let framework_ip = || {
                     let connected = parts.extensions.get::<ConnectInfo<SocketAddr>>();
                     let mocked = || parts.extensions.get::<MockConnectInfo<SocketAddr>>();
@@ -215,9 +228,8 @@ where
                 // OnMissingField::Fail. A LOOKUP failure never lands here: it
                 // rides on Lookup::error and the visitor is let through.
                 Err(error) => {
-                    return Ok(
-                        (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
-                    );
+                    failures.log(&error, Instant::now());
+                    return Ok(internal_error());
                 }
             };
 
@@ -228,6 +240,43 @@ where
             inner.call(Request::from_parts(parts, body)).await
         })
     }
+}
+
+/// Where the reason for a `500` goes, shared by every clone of one layer.
+#[derive(Clone)]
+struct Failures {
+    on_error: Option<Warn>,
+    logged: Arc<Mutex<Option<Instant>>>,
+}
+
+impl Failures {
+    /// Logs why a request was answered `500`, at most once a minute: the
+    /// condition is at fault, so every request meets the same one.
+    fn log(&self, error: &ConditionError, now: Instant) {
+        let Ok(mut last) = self.logged.lock() else { return };
+        if last.is_some_and(|at| now.saturating_duration_since(at) < LOG_EVERY) {
+            return;
+        }
+        *last = Some(now);
+        drop(last);
+        let error = error.to_string();
+        let reason = error.strip_prefix("vpndetection: ").unwrap_or(&error);
+        let message = format!("a request was answered 500: {reason}");
+        match &self.on_error {
+            Some(log) => log(&message),
+            None => eprintln!("[vpndetection] error: {message}"),
+        }
+    }
+}
+
+/// The body of a `500`, which tells a visitor nothing of the site's rule.
+fn internal_error() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        [(http::header::CONTENT_TYPE, "application/json")],
+        r#"{"error":"internal error"}"#,
+    )
+        .into_response()
 }
 
 fn refuse(_parts: &http::request::Parts, _found: &Lookup) -> Response {
@@ -254,7 +303,8 @@ fn refuse(_parts: &http::request::Parts, _found: &Lookup) -> Response {
 /// Rejects with `500` when the middleware did not run for this route, which is
 /// a wiring mistake rather than something a visitor can cause. Use
 /// [`MaybeFound`] on a route that is deliberately outside the layer, or one
-/// `skip` claims.
+/// `skip` claims. The body says only `internal error`; the reason is printed to
+/// standard error, once.
 #[derive(Debug, Clone)]
 pub struct Found(pub Lookup);
 
@@ -270,12 +320,15 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Found {
         _state: &S,
     ) -> Result<Self, Self::Rejection> {
         parts.extensions.get::<Lookup>().cloned().map(Self).ok_or_else(|| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "vpndetection: this route is not behind the VPNDetection layer, or `skip` \
-                 claimed the request; extract MaybeFound instead",
-            )
-                .into_response()
+            static TOLD: Once = Once::new();
+            TOLD.call_once(|| {
+                eprintln!(
+                    "[vpndetection] error: a request was answered 500: this route is not behind \
+                     the VPNDetection layer, or `skip` claimed the request; extract MaybeFound \
+                     instead"
+                );
+            });
+            internal_error()
         })
     }
 }

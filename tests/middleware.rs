@@ -21,7 +21,7 @@ use axum::routing::get;
 use http::{Request, StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
-use vpndetection::middleware::{Condition, Options, from_json, header, xff};
+use vpndetection::middleware::{Condition, OnMissingField, Options, from_json, header, xff};
 use vpndetection_axum::{Found, MaybeFound, VPNDetection};
 
 const PUBLIC_IP: &str = "45.83.91.1";
@@ -380,14 +380,59 @@ async fn mock_connect_info_is_read_as_axum_reads_it() {
     assert_eq!(api.asked(), vec![PUBLIC_IP, "146.70.116.130"]);
 }
 
+/// A `500` names nothing to the visitor. The reason goes to standard error,
+/// read here from a process of its own, and once however many requests meet it.
+/// Through 5.0.6 the body said which layer and extractor the site runs.
 #[tokio::test]
 async fn found_rejects_where_the_layer_is_not_mounted() {
+    if std::env::var_os("FOUND_CHILD").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args(["--exact", "found_rejects_where_the_layer_is_not_mounted", "--nocapture"])
+            .env("FOUND_CHILD", "1")
+            .output()
+            .expect("run");
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{stderr}");
+        assert_eq!(stderr.matches("extract MaybeFound instead").count(), 1, "{stderr}");
+        return;
+    }
     let unguarded: Router =
         Router::new().route("/", get(|Found(_): Found| async { "unreachable" }));
 
-    let (status, _) = call(unguarded, "/", Some(PUBLIC_IP), &[]).await;
+    for _ in 0..2 {
+        let (status, body) = call(unguarded.clone(), "/", Some(PUBLIC_IP), &[]).await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "a wiring mistake, not a visitor's");
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "a wiring mistake, not a visitor's");
+        assert_eq!(body, json!({ "error": "internal error" }));
+    }
+}
+
+/// With `OnMissingField::Fail`, a visitor is told nothing of the rule, and the
+/// developer finds the member in the log, once. Through 5.0.6 it was the
+/// reverse: the body named it and nothing was logged.
+#[tokio::test]
+async fn a_failed_condition_names_the_member_to_the_log_and_not_to_the_visitor() {
+    let api = Api::ok(json!({ "is_vpn": true })).await;
+    let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&errors);
+    let guard = guard(
+        api.options()
+            .block_condition(vec![Condition::from([("is_hosting", true)])])
+            .on_missing_field(OnMissingField::Fail)
+            .on_error(Arc::new(move |m: &str| sink.lock().unwrap().push(m.to_owned()))),
+    );
+
+    for _ in 0..3 {
+        let (status, body) = call(app(guard.clone()), "/x", Some(PUBLIC_IP), &[]).await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body, json!({ "error": "internal error" }));
+    }
+
+    let errors = errors.lock().unwrap();
+    assert_eq!(errors.len(), 1, "once a minute, not once a request: {errors:?}");
+    assert!(errors[0].contains("is_hosting"), "{}", errors[0]);
+    assert!(errors[0].starts_with("a request was answered 500: block_condition"), "{errors:?}");
 }
 
 /// Built exactly as the README builds it, an API key and nothing else, and
