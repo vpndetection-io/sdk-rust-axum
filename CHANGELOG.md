@@ -2,6 +2,18 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 5.0.7 - 2026-12-24
+
+### Features
+
+- Require vpndetection 7.2.0: a wrong or revoked key is logged, and more ([`156693c`](https://github.com/vpndetection-io/sdk-rust-axum/commit/156693c478804d89ac87cd9e520c80040b7b952f))
+
+### Fixes
+
+- Read a header line that holds bytes past ASCII ([`35f84a4`](https://github.com/vpndetection-io/sdk-rust-axum/commit/35f84a463072d1d914d744a6e4975f9b7175bd93))
+- Answer a 500 with internal error, and log the reason ([`2a68d66`](https://github.com/vpndetection-io/sdk-rust-axum/commit/2a68d668293f07c0bf3adb539aea07122763b5ae))
+- Read the address axum's MockConnectInfo gives, as axum does ([`74d16a8`](https://github.com/vpndetection-io/sdk-rust-axum/commit/74d16a82f5f1ce706104403f4041f5fb7b51599f))
+
 ## 5.0.6 - 2026-12-23
 
 ### Fixes
