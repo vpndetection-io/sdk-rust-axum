@@ -37,11 +37,17 @@ struct Api {
 
 impl Api {
     async fn serving(body: Value, status: StatusCode) -> Self {
+        Self::answering(body, status, Vec::new()).await
+    }
+
+    /// [`Api::serving`] with response headers of its own.
+    async fn answering(body: Value, status: StatusCode, headers: Vec<(String, String)>) -> Self {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let authorizations = Arc::new(Mutex::new(Vec::new()));
         let app = Router::new().route("/{ip}", get(answer)).with_state(Canned {
             body,
             status,
+            headers,
             asked: Arc::clone(&asked),
             authorizations: Arc::clone(&authorizations),
         });
@@ -64,8 +70,9 @@ impl Api {
         self.authorizations.lock().unwrap().clone()
     }
 
+    /// The stub's options, with a key: a layer built without one warns of it.
     fn options(&self) -> Options {
-        Options::new().base_url(&self.base_url)
+        Options::new().base_url(&self.base_url).api_key("key")
     }
 }
 
@@ -73,6 +80,7 @@ impl Api {
 struct Canned {
     body: Value,
     status: StatusCode,
+    headers: Vec<(String, String)>,
     asked: Arc<Mutex<Vec<String>>>,
     authorizations: Arc<Mutex<Vec<Option<String>>>>,
 }
@@ -93,7 +101,12 @@ async fn answer(
     if let Some(object) = body.as_object_mut() {
         object.insert("ip".into(), json!(ip));
     }
-    (canned.status, axum::Json(body))
+    let mut response = (canned.status, axum::Json(body)).into_response();
+    for (name, value) in &canned.headers {
+        let name: http::HeaderName = name.parse().expect("a header name");
+        response.headers_mut().insert(name, value.parse().expect("a header value"));
+    }
+    response
 }
 
 /// An app whose one handler reports back what the middleware attached.
@@ -359,27 +372,6 @@ async fn a_header_line_holding_bytes_past_ascii_is_still_read() {
     assert_eq!(api.asked(), vec![PUBLIC_IP]);
 }
 
-/// axum's own `ConnectInfo` extractor falls back to `MockConnectInfo`, and so
-/// does the layer, so an app tested the way axum documents is checked in its
-/// tests. A real connection's address wins over the mock.
-#[tokio::test]
-async fn mock_connect_info_is_read_as_axum_reads_it() {
-    let api = Api::ok(json!({ "is_vpn": true })).await;
-    let refusing = api.options().block_condition(vec![Condition::from([("is_vpn", true)])]);
-    let mocked =
-        app(guard(refusing)).layer(MockConnectInfo(SocketAddr::from(([45, 83, 91, 1], 443))));
-
-    let (status, _) = call(mocked.clone(), "/x", None, &[]).await;
-
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(api.asked(), vec![PUBLIC_IP]);
-
-    let (status, _) = call(mocked, "/x", Some("146.70.116.130"), &[]).await;
-
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(api.asked(), vec![PUBLIC_IP, "146.70.116.130"]);
-}
-
 /// A `500` names nothing to the visitor. The reason goes to standard error,
 /// read here from a process of its own, and once however many requests meet it.
 /// Through 5.0.6 the body said which layer and extractor the site runs.
@@ -433,6 +425,156 @@ async fn a_failed_condition_names_the_member_to_the_log_and_not_to_the_visitor()
     assert_eq!(errors.len(), 1, "once a minute, not once a request: {errors:?}");
     assert!(errors[0].contains("is_hosting"), "{}", errors[0]);
     assert!(errors[0].starts_with("a request was answered 500: block_condition"), "{errors:?}");
+}
+
+/// axum's own `ConnectInfo` extractor falls back to `MockConnectInfo`, and so
+/// does the layer, so an app tested the way axum documents is checked in its
+/// tests. A real connection's address wins over the mock.
+#[tokio::test]
+async fn mock_connect_info_is_read_as_axum_reads_it() {
+    let api = Api::ok(json!({ "is_vpn": true })).await;
+    let refusing = api.options().block_condition(vec![Condition::from([("is_vpn", true)])]);
+    let mocked =
+        app(guard(refusing)).layer(MockConnectInfo(SocketAddr::from(([45, 83, 91, 1], 443))));
+
+    let (status, _) = call(mocked.clone(), "/x", None, &[]).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(api.asked(), vec![PUBLIC_IP]);
+
+    let (status, _) = call(mocked, "/x", Some("146.70.116.130"), &[]).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(api.asked(), vec![PUBLIC_IP, "146.70.116.130"]);
+}
+
+fn corpus_middleware() -> Value {
+    let corpus: Value =
+        serde_json::from_str(include_str!("../testdata/testdata.json")).expect("the corpus");
+    corpus["middleware"].clone()
+}
+
+type Lines = Arc<Mutex<Vec<String>>>;
+
+fn lines() -> (Lines, vpndetection::middleware::Warn) {
+    let seen = Lines::default();
+    let sink = Arc::clone(&seen);
+    (seen, Arc::new(move |m: &str| sink.lock().unwrap().push(m.to_owned())))
+}
+
+/// A failed lookup lets the visitor through, or `fail_closed` refuses it, and is
+/// told once a minute: a refused key as an error, a passing failure as a
+/// warning, a bad request nowhere.
+#[tokio::test]
+async fn corpus_failed_lookups_are_told_once_a_minute() {
+    let case = corpus_middleware()["failedLookups"].clone();
+    let condition = from_json(&case["condition"]).expect("a readable condition");
+    for failed in case["cases"].as_array().expect("cases") {
+        let name = failed["name"].as_str().expect("a name");
+        let status = failed["status"].as_u64().expect("a status") as u16;
+        let headers = failed["headers"]
+            .as_object()
+            .expect("headers")
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().expect("a header").to_owned()))
+            .collect::<Vec<_>>();
+        for (fail_closed, want) in [(false, StatusCode::OK), (true, StatusCode::FORBIDDEN)] {
+            let status = StatusCode::from_u16(status).expect("a status");
+            let api = Api::answering(failed["body"].clone(), status, headers.clone()).await;
+            let (errors, on_error) = lines();
+            let (warnings, on_warn) = lines();
+            let options = api
+                .options()
+                .block_condition(condition.clone())
+                .fail_closed(fail_closed)
+                .on_error(on_error)
+                .on_warn(on_warn);
+            let guard = guard(options);
+
+            for _ in 0..3 {
+                let (status, body) = call(app(guard.clone()), "/x", Some(PUBLIC_IP), &[]).await;
+                assert_eq!(status, want, "{name}");
+                if !fail_closed {
+                    assert_eq!(body["is_vpn"], Value::Null, "{name}: no answer is attached");
+                    assert!(body["error"].is_string(), "{name}: {body}");
+                }
+            }
+
+            let errors = errors.lock().unwrap().clone();
+            let warnings = warnings.lock().unwrap().clone();
+            if failed["log"].is_null() {
+                assert!(errors.is_empty() && warnings.is_empty(), "{name}: {errors:?}");
+                continue;
+            }
+            let (told, other) = if failed["log"]["level"] == "error" {
+                (errors, warnings)
+            } else {
+                (warnings, errors)
+            };
+            assert_eq!((told.len(), other.len()), (1, 0), "{name}: {told:?} {other:?}");
+            let names = failed["log"]["names"].as_str().expect("names");
+            assert!(told[0].contains(names), "{name}: {}", told[0]);
+            for said in failed["body"].as_object().expect("a body").values() {
+                assert!(!told[0].contains(said.as_str().expect("text")), "{name}: {}", told[0]);
+            }
+            assert!(!told[0].contains(PUBLIC_IP), "{name}: {}", told[0]);
+        }
+    }
+}
+
+/// A layer built with no key, or a blank one, says so once and still checks
+/// visitors. A caller's own client is theirs to judge.
+#[tokio::test]
+async fn corpus_a_layer_built_with_no_key_warns_once() {
+    let case = corpus_middleware()["noKey"].clone();
+    let api = Api::ok(json!({ "is_vpn": true })).await;
+    let names = case["names"].as_str().expect("names");
+    for key in case["keys"].as_array().expect("keys") {
+        let (warnings, on_warn) = lines();
+        let mut options = Options::new().base_url(&api.base_url).on_warn(on_warn);
+        if let Some(key) = key.as_str() {
+            options = options.api_key(key);
+        }
+        let guard = guard(options);
+        for _ in 0..2 {
+            let (_, body) = call(app(guard.clone()), "/x", Some(PUBLIC_IP), &[]).await;
+            assert_eq!(body["is_vpn"], json!(true), "{key}: {body}");
+        }
+        let warnings = warnings.lock().unwrap();
+        assert_eq!(json!(warnings.len()), case["warnings"], "{key}: {warnings:?}");
+        assert!(warnings[0].contains(names), "{}", warnings[0]);
+        assert!(warnings[0].contains("https://app.vpndetection.io"), "{}", warnings[0]);
+    }
+
+    let client = vpndetection::Client::builder().base_url(&api.base_url).build().expect("build");
+    let (warnings, on_warn) = lines();
+    guard(Options::new().client(client).on_warn(on_warn));
+    assert!(warnings.lock().unwrap().is_empty(), "{:?}", warnings.lock());
+}
+
+/// The text after an address's `%` is the visitor's, so the warning of a client
+/// address that is not public names the address without it.
+#[tokio::test]
+async fn corpus_a_zoned_address_is_named_without_its_zone() {
+    let case = corpus_middleware()["bogonWarning"]["zoned"].clone();
+    let ip = case["ip"].as_str().expect("an ip").to_owned();
+    let api = Api::ok(json!({ "is_vpn": true })).await;
+    let (warnings, on_warn) = lines();
+    let selected = ip.clone();
+    let options = api
+        .options()
+        .ip_selector(Arc::new(move |_: &vpndetection::middleware::RequestView<'_>| {
+            Some(selected.clone())
+        }))
+        .on_warn(on_warn);
+
+    call(app(guard(options)), "/x", Some(PUBLIC_IP), &[]).await;
+
+    let warnings = warnings.lock().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(case["names"].as_str().expect("names")), "{}", warnings[0]);
+    assert!(!warnings[0].contains(ip.split_once('%').expect("a zone").1), "{:?}", warnings[0]);
+    assert!(api.asked().is_empty());
 }
 
 /// Built exactly as the README builds it, an API key and nothing else, and

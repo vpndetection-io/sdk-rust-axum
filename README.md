@@ -127,7 +127,7 @@ let guard = VPNDetection::new(Options::new().api_key(key).block_condition(vec![
 
 Whoever fits one condition of the list is refused, with a `403` unless `on_blocked` answers something else. To turn every VPN away, write `("is_vpn", true)` in a condition of its own. Naming the provider takes a [plan that answers it](https://vpndetection.io/pricing?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum). Two terms in one condition must both hold, a `vec!` as a value means any of them, and a number is compared with `Bound::gte(5.0)`.
 
-The names are text, so the compiler can't catch `is_torr`. The layer warns once that your plan doesn't include it, and refuses nobody. It says nothing at all about a slip inside an object, such as `providr`, so test each condition with an address it should refuse. `on_missing_field(OnMissingField::Fail)` turns the warning into a `500`. The visitor reads only `internal error`, and the field's name goes to `on_error`, once a minute at most. Keep that to tests, and send them a public address, since `127.0.0.1` passes.
+The names are text, so the compiler can't catch `is_torr`. The layer warns once that your plan doesn't include it, and refuses nobody. A slip inside an object, such as `providr`, is only noticed on an address that has that object, so test each condition with an address it should refuse. `on_missing_field(OnMissingField::Fail)` turns the warning into a `500`. The visitor reads only `internal error`, and the field's name goes to `on_error`, once a minute at most. Keep that to tests, and send them a public address, since `127.0.0.1` passes.
 
 A condition has no "unless". `("is_relay", false)` is ignored, and a condition with nothing else in it stops the program as it starts. So a rule on `is_hosting` or `is_resproxy` belongs in `judge`, below the relay. In a condition it would refuse iPhones on Private Relay. [What a block condition can say](https://docs.vpndetection.io/get-started/web-apps?utm_source=readme&utm_medium=referral&utm_campaign=sdk-rust-axum#what-a-block-condition-can-say) has more of them, and `from_json` reads them from your settings.
 
@@ -137,7 +137,7 @@ A condition has no "unless". `("is_relay", false)` is ignored, and a condition w
 
 The visitor gets in, whatever the condition says. `visitor.result` is `None` and `visitor.error` has the reason. With `fail_closed(true)` they get the `403` instead, for a route where that's the smaller harm.
 
-The layer prints that your quota is used up, once a minute at most. It prints nothing about a revoked key or a lookup that timed out, so keep the `eprintln!` from `judge`. If it says `Unauthorized`, every visitor gets in unchecked until you change the key. To have the layer's own lines in your log as well, pass `on_warn` and `on_error`:
+The layer prints a line too, once a minute at most: a used quota or a refused key as an error, and a lookup that timed out or failed on our side as a warning. An `unauthorized` line means every visitor gets in unchecked until you change the key. To have those lines in your log, pass `on_warn` and `on_error`:
 
 ```rust
 use std::sync::Arc;

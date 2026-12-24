@@ -310,3 +310,56 @@ async fn a_user_agent_condition_with_no_agent_sent_is_no_plan_gap() {
         assert_eq!(api.agents(), [None], "{user_agent:?}");
     }
 }
+
+/// An agent past the 1,024 bytes the API reads is cut there, between two
+/// characters, so the lookup is served and a refused visitor stays refused.
+#[tokio::test]
+async fn corpus_long_agents_stay_refused() {
+    let corpus: Value =
+        serde_json::from_str(include_str!("../testdata/testdata.json")).expect("the corpus");
+    let case = &corpus["middleware"]["longAgent"];
+    let ip = case["ip"].as_str().expect("an ip");
+    for long in case["agents"].as_array().expect("agents") {
+        let text = |name: &str| long[name].as_str().expect("text");
+        let number = |name: &str| long[name].as_u64().expect("a number") as usize;
+        let agent = format!("{}{}", text("prefix"), text("repeat").repeat(number("times")));
+
+        let sent: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let seen = Arc::clone(&sent);
+        let api = Router::new().route(
+            "/{ip}",
+            get(move |Path(ip): Path<String>, Query(query): Query<HashMap<String, String>>| {
+                seen.lock().unwrap().push(query.get("user_agent").cloned());
+                async move { axum::Json(json!({ "ip": ip, "is_vpn": true })) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base_url = format!("http://{}", listener.local_addr().expect("addr"));
+        tokio::spawn(async move { axum::serve(listener, api).await.expect("serve") });
+
+        let condition = vpndetection::middleware::from_json(&case["condition"]).expect("readable");
+        let options = Options::new()
+            .api_key("key")
+            .base_url(base_url)
+            .allow_bots(true)
+            .block_condition(condition)
+            .on_warn(Arc::new(|_: &str| {}));
+        let app = Router::new()
+            .route("/", get(|| async { "in" }))
+            .layer(VPNDetection::new(options).expect("build"));
+        let mut request = Request::builder().uri("/").body(Body::empty()).expect("request");
+        let value = http::HeaderValue::from_bytes(agent.as_bytes()).expect("a header");
+        request.headers_mut().insert(http::header::USER_AGENT, value);
+        let addr = SocketAddr::new(ip.parse::<IpAddr>().expect("peer"), 54321);
+        request.extensions_mut().insert(ConnectInfo(addr));
+
+        let answer = app.oneshot(request).await.expect("call");
+
+        assert_eq!(answer.status() == StatusCode::FORBIDDEN, case["expect"]["blocked"] == true);
+        let sent = sent.lock().unwrap();
+        assert_eq!(json!(sent.len()), case["expect"]["requests"], "{agent:.40}");
+        let agent_sent = sent[0].as_deref().expect("an agent");
+        assert_eq!(json!(agent_sent.len()), long["sentBytes"], "{agent:.40}");
+        assert_eq!(agent_sent.as_bytes(), &agent.as_bytes()[..agent_sent.len()]);
+    }
+}
