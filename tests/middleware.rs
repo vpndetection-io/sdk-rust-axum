@@ -265,6 +265,32 @@ async fn a_header_selector_reads_the_edge_that_writes_it() {
     assert_eq!(api.asked(), vec!["45.83.91.9"]);
 }
 
+/// A visitor can write any text into a header a selector trusts: `myip` there
+/// was looked up as the server's own address.
+#[tokio::test]
+async fn a_selectors_text_that_is_no_address_is_never_sent() {
+    let api = Api::ok(json!({ "is_vpn": true })).await;
+    let guarded = |fail_closed| {
+        let options = api
+            .options()
+            .ip_selector(header("X-Client-IP"))
+            .block_condition(vec![Condition::from([("is_vpn", true)])])
+            .fail_closed(fail_closed);
+        app(guard(options))
+    };
+
+    for text in ["myip", "batch", "example.com", "8.8.8.8:443"] {
+        let forged = [("X-Client-IP", text)];
+        let (status, body) = call(guarded(false), "/x", Some(PUBLIC_IP), &forged).await;
+        assert_eq!(status, StatusCode::OK, "{text}: {body}");
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(error.contains("not a valid IP address"), "{text}: {body}");
+        let (status, _) = call(guarded(true), "/x", Some(PUBLIC_IP), &forged).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}, fail_closed");
+    }
+    assert_eq!(api.asked(), Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn depth_counts_trusted_hops_from_the_right() {
     let api = Api::ok(json!({ "is_vpn": true })).await;
