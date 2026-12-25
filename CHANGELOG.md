@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 5.0.8 - 2026-12-25
+
+### Features
+
+- Require vpndetection 7.3.0: text that is no IP address is never sent ([`bb40dd6`](https://github.com/vpndetection-io/sdk-rust-axum/commit/bb40dd601f4da55a7ddf6705d441c07df8b72118))
+
 ## 5.0.7 - 2026-12-24
 
 ### Features
