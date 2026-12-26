@@ -291,6 +291,28 @@ async fn a_selectors_text_that_is_no_address_is_never_sent() {
     assert_eq!(api.asked(), Vec::<String>::new());
 }
 
+/// An entry of an any-of list that names nothing is ignored: it used to match
+/// anything, so this condition refused a server on port 80.
+#[tokio::test]
+async fn an_any_of_entry_that_names_nothing_refuses_nobody_more() {
+    let condition = json!({ "web": [{ "port": 443 }, { "port": null }] });
+    for (port, want) in [(80, StatusCode::OK), (443, StatusCode::FORBIDDEN)] {
+        let api = Api::ok(json!({
+            "web": [{
+                "port": port, "tls_ok": true, "session_ok": true, "status_code": 200,
+                "server": "nginx", "location": "", "title": "", "cert_subject_cn": "",
+                "cert_subject_o": "", "cert_issuer_dn": "", "cert_browser_trusted": false,
+                "tls_version": "TLSv1.3", "first_seen": "2026-12-01", "last_seen": "2026-12-20",
+            }]
+        }))
+        .await;
+        let options = api.options().block_condition(from_json(&condition).expect("readable"));
+        let (status, body) = call(app(guard(options)), "/x", Some(PUBLIC_IP), &[]).await;
+        assert_eq!(status, want, "port {port}: {body}");
+        assert_eq!(api.asked(), vec![PUBLIC_IP], "port {port}");
+    }
+}
+
 #[tokio::test]
 async fn depth_counts_trusted_hops_from_the_right() {
     let api = Api::ok(json!({ "is_vpn": true })).await;
