@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 5.0.9 - 2026-12-26
+
+### Fixes
+
+- Require vpndetection 7.3.1: empty any-of entries ignored, 8 more crawlers ([`ba1d49e`](https://github.com/vpndetection-io/sdk-rust-axum/commit/ba1d49e28d008ae226d9560055281c5f43333cbf))
+
 ## 5.0.8 - 2026-12-25
 
 ### Features
