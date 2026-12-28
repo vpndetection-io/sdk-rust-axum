@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 5.0.11 - 2026-12-28
+
+### Features
+
+- Require vpndetection 7.4.0: a proxy's match, long batches, 5 more crawlers ([`22a0ed1`](https://github.com/vpndetection-io/sdk-rust-axum/commit/22a0ed138fc1c62c8e5ca6bf8a2af4d6cad9b541))
+
 ## 5.0.10 - 2026-12-27
 
 ### Fixes
