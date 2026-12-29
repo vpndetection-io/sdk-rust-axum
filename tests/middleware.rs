@@ -265,6 +265,21 @@ async fn a_header_selector_reads_the_edge_that_writes_it() {
     assert_eq!(api.asked(), vec!["45.83.91.9"]);
 }
 
+// Some proxies forward a visitor as `address:port`. Read as written it was no
+// address, so the lookup failed and the visitor was let in.
+#[tokio::test]
+async fn an_address_a_proxy_wrote_with_its_port_is_still_refused() {
+    let api = Api::ok(json!({ "is_vpn": true })).await;
+    let condition = from_json(&json!({ "is_vpn": true })).expect("condition");
+    let guard = guard(api.options().block_condition(condition).ip_selector(xff(0)));
+    let forwarded = [("x-forwarded-for", "45.83.91.1:51234")];
+
+    let (status, _) = call(app(guard), "/anything", Some("10.0.0.1"), &forwarded).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(api.asked(), vec![PUBLIC_IP]);
+}
+
 /// A visitor can write any text into a header a selector trusts: `myip` there
 /// was looked up as the server's own address.
 #[tokio::test]
@@ -279,7 +294,7 @@ async fn a_selectors_text_that_is_no_address_is_never_sent() {
         app(guard(options))
     };
 
-    for text in ["myip", "batch", "example.com", "8.8.8.8:443"] {
+    for text in ["myip", "batch", "example.com", "8.8.8.8:https"] {
         let forged = [("X-Client-IP", text)];
         let (status, body) = call(guarded(false), "/x", Some(PUBLIC_IP), &forged).await;
         assert_eq!(status, StatusCode::OK, "{text}: {body}");
