@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 5.0.12 - 2026-12-29
+
+### Fixes
+
+- Require vpndetection 7.4.1: read an address with its port, refuse a stray @ ([`62f104d`](https://github.com/vpndetection-io/sdk-rust-axum/commit/62f104d5c1581aa1a85609fa86cf123878ce2b1f))
+
 ## 5.0.11 - 2026-12-28
 
 ### Features
