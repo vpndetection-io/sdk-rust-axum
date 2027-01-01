@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 3.0.3 are described by their release commits.
 
+## 5.0.13 - 2027-01-01
+
+### Fixes
+
+- Require vpndetection 7.4.2 and reject an empty block condition list ([`4635137`](https://github.com/vpndetection-io/sdk-rust-axum/commit/4635137e002cfabf5c377e1e7e585af8dcd172e8))
+
 ## 5.0.12 - 2026-12-29
 
 ### Fixes
