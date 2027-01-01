@@ -914,3 +914,13 @@ async fn a_spent_quota_is_a_failed_lookup() {
     assert!(body["error"].is_string(), "the outage is on Lookup::error: {body}");
     assert!(errors.lock().unwrap().is_empty(), "an outage writes no quota line");
 }
+
+#[test]
+fn an_empty_block_condition_list_is_refused_but_an_unset_option_is_valid() {
+    VPNDetection::new(Options::new().api_key("key")).expect("no block condition");
+    let empty = from_json(&json!([])).expect("an empty list");
+    let Err(error) = VPNDetection::new(Options::new().api_key("key").block_condition(empty)) else {
+        panic!("accepted an empty block condition list");
+    };
+    assert!(error.to_string().contains("constrains nothing"), "{error}");
+}
